@@ -29,6 +29,8 @@ needs = ["node", "pnpm"]
 name = "walk"
 paths = ["frontend/**", "src/**", "contracts/**", "migrations/**", "fixtures/**", "scripts/walk.py"]
 command = ["uv", "run", "python", "scripts/walk.py"]
+# Pre-merge (rails 1.10.0): a kit app has no trunk lane, so its walk would run nowhere else.
+quick = true
 env = { DATABASE_URL = "postgresql://postgres:postgres@127.0.0.1:5432/postgres" }
 timeout_min = 15
 needs = ["uv", "postgres", "node", "pnpm"]

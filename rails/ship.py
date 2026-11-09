@@ -220,6 +220,36 @@ def unreceipted_absences(body: str) -> list[str]:
     ]
 
 
+#: A lane receipt's exit for "could not run here" (Docker down, a tool missing): not a verdict
+#: on the code, so it does not hold a ship for a lane outside the pre-merge set.
+_COULD_NOT_RUN = 125
+
+
+def red_lanes(repo: store.RepoId, top: Path, sha: str) -> list[str]:
+    """Lanes whose latest receipt for ``sha`` ran over the committed tree and failed.
+
+    Advisory lanes are left out (they gate nothing, and `rails post` withholds their reds),
+    as is a lane that could not run here. Under a full marker the list is empty by
+    construction; under a quick one it names a suite or a walk someone ran and saw fail.
+    """
+    from rails.check import find_lanes_file
+    from rails import lanes as lanes_mod
+
+    advisory: set[str] = set()
+    lanes_file = find_lanes_file(top)
+    if lanes_file:
+        try:
+            advisory = {lane.name for lane in lanes_mod.load(lanes_file).lanes if lane.advisory()}
+        except Exception:  # noqa: BLE001 - an unreadable file counts every red
+            advisory = set()
+    rows = [r for r in receipts.read(repo, "lane", sha=sha) if receipts.valid(r)]
+    return sorted(
+        name
+        for name, row in receipts.latest_by(rows, "lane").items()
+        if row.get("exit") not in (0, _COULD_NOT_RUN) and not row.get("dirty") and name not in advisory
+    )
+
+
 def compose_body(
     body: str,
     closes: list[str],
@@ -285,6 +315,17 @@ def ship(
         print(
             f"rails ship: no {'full' if full else 'quick'} check marker for {sha[:12]}. "
             f"Run `{need}` on this commit first.",
+            file=out,
+        )
+        return 1
+    red = red_lanes(repo, top, sha)
+    if red:
+        # A PR does not wait on the suite, but it does not merge over one that ran red here:
+        # the quick marker says nothing about a lane it did not run (review of 1.10.0).
+        print(
+            f"rails ship: {', '.join(red)} ran and failed on {sha[:12]}. A PR does not wait on "
+            "a lane outside the pre-merge set, but it does not ship over a red one: fix it, or "
+            f"re-run it on this commit (`rails check --lane {red[0]}`).",
             file=out,
         )
         return 1

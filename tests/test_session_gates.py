@@ -868,6 +868,21 @@ def test_ship_takes_the_quick_marker_when_the_lanes_name_a_premerge_set(repo, gi
     assert store.read_json(rid.leaf_dir / "pr.json")["armed"] is True
 
 
+def test_ship_refuses_a_commit_whose_suite_ran_red(repo, git, commit, monkeypatch):
+    """The quick marker says nothing about the suite; a red suite receipt on HEAD holds ship."""
+    import io
+
+    rid, sha, calls = _ship_fixture(repo, git, commit, monkeypatch, lanes_toml=PREMERGE_LANES, quick=True)
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=1, secs=9, dirty=False)
+    out = io.StringIO()
+    assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=out) == 1
+    assert "suite ran and failed" in out.getvalue() and "rails check --lane suite" in out.getvalue()
+    assert calls["merge"] == [] and not [c for c in calls["api"] if c[0] == "repos/acme/app/pulls"]
+    receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=125, secs=0, dirty=False)
+    assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=io.StringIO()) == 0  # could not run
+
+
 def test_ship_with_a_premerge_set_and_no_marker_names_the_quick_check(repo, commit):
     import io
 

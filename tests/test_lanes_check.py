@@ -536,14 +536,59 @@ def test_an_edit_to_the_lanes_file_requires_only_the_premerge_set():
     assert [l.name for l in verify.required(cfg, None)] == ["checks", "frontend"]  # 3,000+ files
 
 
-def test_pr_needs_full_only_without_a_premerge_set(tmp_path):
-    assert check.pr_needs_full(tmp_path) is True  # no lanes file
-    (tmp_path / "lanes.toml").write_text(PREMERGE, encoding="utf-8")
-    assert check.pr_needs_full(tmp_path) is False
-    (tmp_path / "lanes.toml").write_text(CONFIG_NO_QUICK, encoding="utf-8")
-    assert check.pr_needs_full(tmp_path) is True
-    (tmp_path / "lanes.toml").write_text("[[lane]\nname = ", encoding="utf-8")
-    assert check.pr_needs_full(tmp_path) is True  # does not parse: fail closed
+def test_pr_needs_full_reads_the_committed_base_copy(repo, git, commit):
+    """The marker a PR needs comes from the lanes file the gate reads, never the working tree."""
+    assert check.pr_needs_full(repo) is True  # no lanes file anywhere
+    commit(repo, "lanes.toml", PREMERGE)
+    assert check.pr_needs_full(repo) is False  # the base has none: an adoption PR's own copy
+    (repo / "lanes.toml").write_text(CONFIG_NO_QUICK, encoding="utf-8", newline="\n")
+    assert check.pr_needs_full(repo) is False  # an uncommitted edit changes nothing
+    commit(repo, "lanes.toml", CONFIG_NO_QUICK)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")  # the base marks no lane quick
+    commit(repo, "lanes.toml", PREMERGE)
+    assert check.pr_needs_full(repo) is True  # a PR cannot name its own pre-merge set
+    assert check.pr_needs_full(repo, "HEAD~1") is True
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert check.pr_needs_full(repo) is False
+    commit(repo, "lanes.toml", "[[lane]\nname = ")
+    assert check.pr_needs_full(repo) is True  # does not parse: fail closed
+    commit(repo, "lanes.toml", PREMERGE.replace('base = "origin/main"', 'base = "origin/nowhere"'))
+    assert check.pr_needs_full(repo) is True  # the base does not resolve: fail closed
+
+
+def test_a_file_whose_quick_lanes_are_all_advisory_gates_every_selected_lane():
+    """An advisory lane gates nothing, so it cannot switch a file to the pre-merge rule."""
+    import datetime as dt
+
+    cfg = lanes.loads(
+        '[[lane]]\nname = "checks"\nalways = true\nquick = true\nadvisory_until = "2999-01-01"\ncommand = ["true"]\n'
+        '[[lane]]\nname = "suite"\nalways = true\ncommand = ["true"]\n'
+    )
+    assert not cfg.premerge()
+    assert [l.name for l in verify.required(cfg, ["src/x.py"])] == ["suite"]
+    after = dt.date(2999, 1, 2)
+    assert cfg.premerge(after) and [l.name for l in verify.required(cfg, ["src/x.py"], today=after)] == ["checks"]
+
+
+def test_quick_must_be_a_bool():
+    with pytest.raises(ValueError, match="quick must be true or false"):
+        lanes.loads('[[lane]]\nname = "x"\nquick = "false"\ncommand = ["true"]\n')
+
+
+def test_a_red_status_on_a_lane_the_gate_does_not_require_still_fails_it():
+    """A PR does not wait on the suite; it does not merge over one that ran red here either."""
+    cfg = lanes.loads(PREMERGE)
+    changed = ["src/x.py"]
+    needed = verify.required(cfg, changed)
+    selected = lanes.select(cfg, changed).selected
+    tree = "abcdef1234567890"
+    statuses = {"rails/checks": _st("success", tree), "rails/suite": _st("failure", tree)}
+    problems, ok = verify.evaluate(cfg, needed, statuses, tree, selected)
+    assert ok == ["rails/checks"] and len(problems) == 1 and problems[0].startswith("rails/suite: failure")
+    stale = {**statuses, "rails/suite": _st("failure", "999999999999")}
+    assert verify.evaluate(cfg, needed, stale, tree, selected) == ([], ["rails/checks"])  # another tree
+    green = {**statuses, "rails/suite": _st("success", tree)}
+    assert verify.evaluate(cfg, needed, green, tree, selected) == ([], ["rails/checks"])
 
 
 def test_verifier_requires_every_selected_lane():

@@ -21,12 +21,28 @@ All notable changes to rails (formerly apex) are documented here. Format follows
 - **A push to an open PR takes the marker `rails ship` takes.** Before, the first fix pushed
   after ship needed the full marker, which brought the same wait back. The review receipt for
   an open PR is still required (`ship_review`): auto-merge merges whatever is pushed.
-- **A lanes file with no quick lane gates as before.** The verifier requires every selected
-  lane, and `rails ship` and an open PR's push need the full marker. A missing or unparsable
-  lanes file also needs the full marker.
-- **The kit's `walk` lane no longer gates a kit app's PR.** It is not quick and has no
-  `trunk_command`, so it runs through `rails check` by hand and in `rails walk` after ship.
-  Mark it `quick = true` to keep it before merge.
+- **The marker rule reads the lanes file the gate reads.** That is the base ref's committed
+  copy (`settings.base`), or the commit's own copy for an adoption PR. It is never the working
+  tree. A push is judged by the commit pushed.
+- **A lanes file with no pre-merge set gates as before.** The verifier requires every
+  selected lane, and `rails ship` and an open PR's push need the full marker. That holds for a
+  file with no quick lane, and for one whose quick lanes are all advisory: an advisory lane
+  gates nothing, so it cannot switch the gate off. A missing or unreadable file, or a base
+  ref that does not resolve, also needs the full marker.
+- **A PR does not wait on the suite, but it does not merge over a red one.**
+  - `rails ship` refuses a commit whose latest receipt for a lane failed. Advisory lanes and
+    lanes that could not run here (exit 125) do not count.
+  - The verifier fails a red status, for the head's tree, on any selected lane, required or
+    not.
+- **`quick` must be `true` or `false`.** It decides the gate now, so `quick = "false"` is a
+  parse error and does not read as true.
+- **pre-push refuses when the lanes file does not parse.** Before, the hook crashed before
+  the leak check, and `main()` chained on with the push unchecked.
+- **Kit:** the template's `walk` lane is now `quick`. A kit app has no trunk lane, so the walk
+  stays a pre-merge gate, as it was under the full marker. The cost is that an early push
+  runs the walk too. A kit app that updates its plugin to 1.10 re-pins `verify-lanes` in
+  `.github/workflows/gate.yml` to the same version. An older verifier requires every
+  selected lane, so a ship on the quick marker would go red there (it fails closed).
 
 ---
 

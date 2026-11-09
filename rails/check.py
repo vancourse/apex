@@ -38,6 +38,7 @@ from rails.gitutil import (
     dirty_tracked,
     gh,
     gh_api,
+    git,
     head,
     merge_base,
     origin_slug,
@@ -56,19 +57,35 @@ def find_lanes_file(top: Path) -> Path | None:
     return None
 
 
-def pr_needs_full(top: Path) -> bool:
-    """Whether a pull request's commit needs the FULL marker (`rails ship`, a push to an open PR).
+def lanes_at(top: Path, rev: str) -> lanes_mod.LaneConfig | None:
+    """The lanes file as committed at ``rev``; None when ``rev`` has none. Raises when it
+    does not parse, or when ``rev`` does not resolve."""
+    git(top, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
+    for rel in LANES_FILES:
+        text = git(top, "show", f"{rev}:{rel}", check=False)
+        if text:
+            return lanes_mod.loads(text)
+    return None
 
-    False when the lanes file names its pre-merge lanes (any lane marked ``quick``, 1.10.0):
-    the quick marker proves them, the PR gate requires nothing else, and the rest run after
-    merge. True with no lanes file, no quick lane, or a file that does not parse: fail closed.
+
+def pr_needs_full(top: Path, rev: str = "HEAD") -> bool:
+    """Whether a pull request's commit ``rev`` needs the FULL marker (`rails ship`, a push to
+    an open PR).
+
+    False when the lanes file names a pre-merge set (a gating lane marked ``quick``, 1.10.0):
+    the quick marker proves it, the PR gate requires nothing else, and the rest run after
+    merge. The file is the one the gate reads: as committed on the base ref (``settings.base``
+    in ``rev``'s copy), or ``rev``'s own copy when the base has none (an adoption PR) - never
+    the working tree, which nobody pushed (review of 1.10.0). True when there is no lanes
+    file, no pre-merge set, or anything cannot be read or parsed: fail closed.
     """
-    lanes_file = find_lanes_file(top)
-    if lanes_file is None:
-        return True
     try:
-        return not lanes_mod.load(lanes_file).premerge()
-    except (OSError, ValueError, KeyError):  # tomllib.TOMLDecodeError is a ValueError
+        own = lanes_at(top, rev)
+        if own is None:
+            return True
+        config = lanes_at(top, own.base) or own
+        return not config.premerge()
+    except Exception:  # noqa: BLE001 - an unreadable base or a broken file asks the full marker
         return True
 
 

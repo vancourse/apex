@@ -167,12 +167,12 @@ def pre_push(
     if not is_operator and pushes:
         from rails.check import pr_needs_full
 
-        # A push to an open PR takes the marker `rails ship` takes (1.10.0): with pre-merge
-        # lanes named, the quick one, so a fix pushed after ship waits on no suite either.
-        pr_full = pr_needs_full(repo.top)
+        # A push to an open PR takes the marker `rails ship` takes (1.10.0): with a pre-merge
+        # set named in the lanes file the gate reads, the quick one, so a fix pushed after
+        # ship waits on no suite either. Decided from the pushed commit, never the working tree.
         for branch, sha in pushes:
             is_open = open_pr(repo, branch)
-            full = is_open and pr_full
+            full = is_open and pr_needs_full(repo.top, sha)
             if not receipts.has_marker(repo, sha, full=full):
                 need = "rails check" if full else "rails check --quick"
                 refusal(
@@ -187,7 +187,15 @@ def pre_push(
         from rails import lanes as lanes_mod
 
         lanes_file = find_lanes_file(repo.top)
-        base = lanes_mod.load(lanes_file).base if lanes_file else "origin/main"
+        try:
+            base = lanes_mod.load(lanes_file).base if lanes_file else "origin/main"
+        except Exception as exc:  # noqa: BLE001 - before 1.10 this crashed the hook, and main() chained on unchecked
+            refusal(
+                "prepush_leak",
+                f"rails: refused - {lanes_file.name if lanes_file else 'the lanes file'} does not parse "
+                f"({type(exc).__name__}: {str(exc)[:160]}); the leak check cannot pick its base. Fix it, then push.",
+            )
+            return (1 if refuse else 0), messages
         result = leak.check_lines(
             repo,
             leak.pushed_lines(repo.top, ref_lines, base),

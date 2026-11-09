@@ -2,7 +2,9 @@ name: rails verify-lanes
 description: >-
   The PR gate for a local-first repo: passes only when the head commit carries a
   green `rails/<lane>` status (posted by `rails check --post` on the laptop) for
-  every lane its diff selects in lanes.toml. No checkout, no toolchain: seconds.
+  every pre-merge lane its diff selects in the base's lanes.toml (the lanes marked
+  quick; every selected lane when none is), and no red one for a selected lane.
+  No checkout, no toolchain: seconds.
 inputs:
   token:
     description: token with statuses:read, pull-requests:read, contents:read

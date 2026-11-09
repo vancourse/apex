@@ -79,6 +79,33 @@ def test_open_pr_takes_the_quick_marker_when_the_lanes_name_a_premerge_set(repo,
     assert code == 1 and any("open PR" in m and "rails review record" in m for m in msgs), msgs
 
 
+def test_an_uncommitted_quick_flag_does_not_relax_an_open_prs_push(repo, commit, monkeypatch):
+    """The marker kind comes from the pushed commit's lanes file, not the working tree."""
+    _no_shadow(monkeypatch)
+    monkeypatch.setattr(githooks, "open_pr", lambda repo, branch: True)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    no_quick = '[settings]\nbase = "origin/main"\n[[lane]]\nname = "suite"\nalways = true\ncommand = ["true"]\n'
+    commit(repo, "lanes.toml", no_quick)
+    sha = commit(repo, "a.py", "x = 1\n")
+    (repo / "lanes.toml").write_text(no_quick.replace("always = true\n", "always = true\nquick = true\n"), encoding="utf-8")
+    receipts.write_marker(rid, sha, "t", [], quick=True)
+    code, msgs = githooks.pre_push([], _refs(sha), rid)
+    assert code == 1 and any("no full check marker" in m for m in msgs), msgs
+
+
+def test_a_lanes_file_that_does_not_parse_refuses_the_push(repo, commit, monkeypatch):
+    """Before 1.10 the leak section crashed on it, and main() chained on with the push unchecked."""
+    _no_shadow(monkeypatch)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    sha = commit(repo, "a.txt", "plain\n")
+    receipts.write_marker(rid, sha, "t", ["checks"], quick=True)
+    (repo / "lanes.toml").write_text("[[lane]\nname = ", encoding="utf-8")
+    code, msgs = githooks.pre_push([], _refs(sha), rid)
+    assert code == 1 and any("does not parse" in m and "leak check" in m for m in msgs), msgs
+
+
 def test_open_pr_needs_the_full_marker(repo, commit, monkeypatch):
     """No lanes file, so no pre-merge set: an open PR's push asks the full marker, as before 1.10."""
     _no_shadow(monkeypatch)
