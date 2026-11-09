@@ -21,23 +21,34 @@ All notable changes to rails (formerly apex) are documented here. Format follows
 - **A push to an open PR takes the marker `rails ship` takes.** Before, the first fix pushed
   after ship needed the full marker, which brought the same wait back. The review receipt for
   an open PR is still required (`ship_review`): auto-merge merges whatever is pushed.
-- **The marker rule reads the lanes file the gate reads.** That is the base ref's committed
-  copy (`settings.base`), or the commit's own copy for an adoption PR. It is never the working
-  tree. A push is judged by the commit pushed.
+- **The marker rule reads the lanes file the gate reads** (`check.gate_config`). That is the
+  base ref's committed copy (`settings.base`), or the commit's own copy for an adoption PR.
+  It is never the working tree, and a base that is not a remote-tracking ref needs the full
+  marker. A push is judged by the commit pushed.
 - **A lanes file with no pre-merge set gates as before.** The verifier requires every
   selected lane, and `rails ship` and an open PR's push need the full marker. That holds for a
   file with no quick lane, and for one whose quick lanes are all advisory: an advisory lane
   gates nothing, so it cannot switch the gate off. A missing or unreadable file, or a base
   ref that does not resolve, also needs the full marker.
-- **A PR does not wait on the suite, but it does not merge over a red one.**
-  - `rails ship` refuses a commit whose latest receipt for a lane failed. Advisory lanes and
-    lanes that could not run here (exit 125) do not count.
+- **A PR does not wait on the suite, but it does not merge over a red one.** One rule holds
+  on both sides.
+  - `rails ship`, and a push to an open PR, refuse a commit whose latest receipt for a
+    selected lane is not green. "Could not run here" (exit 125) counts, because `rails post`
+    sends it as a failure.
   - The verifier fails a red status, for the head's tree, on any selected lane, required or
     not.
+  - Whether a lane is advisory, and which lanes are selected, come from the copy the gate
+    reads. `rails post` withholds an advisory red only when that copy agrees, so a PR cannot
+    hide its own red suite.
 - **`quick` must be `true` or `false`.** It decides the gate now, so `quick = "false"` is a
   parse error and does not read as true.
-- **pre-push refuses when the lanes file does not parse.** Before, the hook crashed before
-  the leak check, and `main()` chained on with the push unchecked.
+- **The pre-push leak check always runs.**
+  - A lanes file that does not parse is refused, and the leak check runs anyway, on the base
+    the pushed commit's copy names. Before, the hook crashed before the leak check, and
+    `main()` chained on with the push unchecked.
+  - A base that does not resolve falls back to `origin/HEAD`, `origin/main` or
+    `origin/master`. With none of them, the push is refused. Before, `leak.pushed_lines`
+    skipped a new branch whose base did not resolve, without a word.
 - **Kit:** the template's `walk` lane is now `quick`. A kit app has no trunk lane, so the walk
   stays a pre-merge gate, as it was under the full marker. The cost is that an early push
   runs the walk too. A kit app that updates its plugin to 1.10 re-pins `verify-lanes` in
