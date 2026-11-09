@@ -62,10 +62,9 @@ def lanes_at(top: Path, rev: str) -> lanes_mod.LaneConfig | None:
     does not resolve, or when its file cannot be read or does not parse."""
     git(top, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
     for rel in LANES_FILES:
-        try:
-            git(top, "cat-file", "-e", f"{rev}:{rel}")
-        except GitError:
-            continue  # not in that commit
+        # exit 0 and no output: not in that commit; any failure to read the tree raises
+        if not git(top, "ls-tree", rev, "--", rel):
+            continue
         return lanes_mod.loads(git(top, "show", f"{rev}:{rel}"))  # present but unreadable: raises
     return None
 
@@ -75,16 +74,63 @@ def gate_config(top: Path, rev: str = "HEAD") -> lanes_mod.LaneConfig | None:
     committed on the base ref (``settings.base`` in ``rev``'s copy), or ``rev``'s own copy
     when the base has none (an adoption PR). Never the working tree, which nobody pushed.
 
-    None when ``rev`` has no lanes file. Raises when anything cannot be read or parsed, and
-    when the base named is not a remote-tracking ref: a PR that names ``HEAD`` as its base
-    must not pick its own rule (review of 1.10.0).
+    None when ``rev`` has no lanes file. Raises when anything cannot be read or parsed, when
+    the base named is not a remote-tracking ref (``HEAD``), and when it already contains
+    ``rev`` (the PR's own pushed branch, ``@{u}``): a PR must not pick its own rule by
+    naming itself as its base (review of 1.10.0). This guards against the slip, not a
+    deliberate author, who can name any branch they pushed: the gate itself reads the PR's
+    real base on GitHub, and this copy only says early what it will ask.
     """
     own = lanes_at(top, rev)
     if own is None:
         return None
     if not git(top, "rev-parse", "--symbolic-full-name", own.base).startswith("refs/remotes/"):
         raise GitError(f"settings.base {own.base!r} is not a remote-tracking ref")
+    if subprocess.run(
+        ["git", "merge-base", "--is-ancestor", rev, own.base], cwd=str(top), capture_output=True
+    ).returncode == 0:
+        raise GitError(f"settings.base {own.base!r} already contains {rev}: it is not this PR's base")
     return lanes_at(top, own.base) or own
+
+
+def gate_problems(repo: store.RepoId, top: Path, sha: str) -> list[str]:
+    """What the PR gate would fail ``sha`` on, judged from the lane receipts on this laptop.
+
+    The gate's own rule (rails/verify.py ``required`` + ``evaluate``) on the copy it reads
+    (``gate_config``): a required lane with no clean green receipt is missing, and a selected
+    gating lane whose latest clean receipt is not green is red. "Could not run here" (125)
+    is red, as `rails post` sends it. A dirty run is about no commit, so it neither proves a
+    lane nor hides the clean red before it (review of 1.10.0). `rails ship` and a push to an
+    open PR refuse on any of these, so neither arms a PR whose gate cannot pass. With no
+    readable gate copy, every red receipt counts and nothing is called missing (the marker
+    rule asks for the full marker then).
+    """
+    from rails import verify
+
+    rows = [r for r in receipts.read(repo, "lane", sha=sha) if receipts.valid(r) and not r.get("dirty")]
+    latest = receipts.latest_by(rows, "lane")
+    try:
+        config = gate_config(top, sha)
+    except Exception:  # noqa: BLE001 - unreadable: every red counts
+        config = None
+    if config is None:
+        return [f"{name}: {'could not run' if row.get('exit') == 125 else 'failed'}"
+                for name, row in sorted(latest.items()) if row.get("exit") != 0]
+    base_sha = merge_base(top, config.base, sha)
+    changed = changed_files(top, base_sha, sha) if base_sha else None
+    selected = config.lanes if changed is None else lanes_mod.select(config, changed).selected
+    required = {lane.name for lane in verify.required(config, changed)}
+    problems = []
+    for lane in selected:
+        if lane.advisory():
+            continue
+        row = latest.get(lane.name)
+        if row is None or row.get("exit") is None:
+            if lane.name in required:
+                problems.append(f"{lane.name}: required before merge and not run on this commit")
+        elif row.get("exit") != 0:
+            problems.append(f"{lane.name}: {'could not run' if row.get('exit') == 125 else 'failed'}")
+    return problems
 
 
 def pr_needs_full(top: Path, rev: str = "HEAD") -> bool:
@@ -721,20 +767,24 @@ def post(cwd: Path, *, out=sys.stdout, rerun: bool = True) -> int:
             file=out,
         )
         return 1
-    latest = receipts.latest_by(rows, "lane")
+    # A dirty run is about no commit: it neither posts nor hides the clean receipt before it
+    # (review of 1.10.0: a dirty green after a clean red used to send nothing).
+    latest = receipts.latest_by([r for r in rows if not r.get("dirty")], "lane")
+    for lane_name in sorted(set(receipts.latest_by(rows, "lane")) - set(latest)):
+        print(
+            f"  skip  {lane_name:<14} ran over a dirty tree; re-run on the commit",
+            file=out,
+        )
     posted = 0
     for lane_name, row in sorted(latest.items()):
-        if row.get("dirty"):
-            print(
-                f"  skip  {lane_name:<14} ran over a dirty tree; re-run on the commit",
-                file=out,
-            )
-            continue
         # Withheld only when the gate's own copy calls it advisory too: a PR that marks its
-        # suite advisory must not hide a red suite from the gate (review of 1.10.0).
-        advisory = any(
-            lane.name == lane_name and lane.advisory() for lane in config.lanes
-        ) and (gate is None or any(lane.name == lane_name and lane.advisory() for lane in gate.lanes))
+        # suite advisory must not hide a red suite from the gate, and with no readable gate
+        # copy every red is sent (review of 1.10.0).
+        advisory = (
+            gate is not None
+            and any(lane.name == lane_name and lane.advisory() for lane in config.lanes)
+            and any(lane.name == lane_name and lane.advisory() for lane in gate.lanes)
+        )
         if advisory and row.get("exit") != 0:
             # A red status for a lane that gates nothing reads as a broken PR and
             # wakes every CI monitor. It is reported locally and in the PR body.

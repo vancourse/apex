@@ -877,7 +877,7 @@ def test_ship_refuses_a_commit_whose_suite_ran_red(repo, git, commit, monkeypatc
     receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=1, secs=9, dirty=False)
     out = io.StringIO()
     assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=out) == 1
-    assert "suite failed or could not run" in out.getvalue() and "rails check --lane suite" in out.getvalue()
+    assert "the gate would fail" in out.getvalue() and "suite: failed" in out.getvalue()
     assert calls["merge"] == [] and not [c for c in calls["api"] if c[0] == "repos/acme/app/pulls"]
     # "could not run here" is posted as a failure and the gate fails on it, so it holds ship too
     receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=125, secs=0, dirty=False)

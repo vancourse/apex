@@ -220,38 +220,6 @@ def unreceipted_absences(body: str) -> list[str]:
     ]
 
 
-def red_lanes(repo: store.RepoId, top: Path, sha: str) -> list[str]:
-    """Selected lanes whose latest receipt for ``sha`` is not green: the reds the gate fails on.
-
-    The same rule as the gate's (verify.evaluate) and the same statuses `rails post` sends:
-    any non-zero exit counts, "could not run here" (125) included, since post sends it as a
-    failure (review of 1.10.0). Lanes come from the copy the gate reads (``gate_config``), so
-    a PR cannot mark its own red suite advisory or unselect it; a dirty run is about no
-    commit. With no readable lanes file, every red counts.
-    """
-    from rails import lanes as lanes_mod
-    from rails.check import gate_config
-    from rails.gitutil import changed_files, merge_base
-
-    rows = [r for r in receipts.read(repo, "lane", sha=sha) if receipts.valid(r)]
-    latest = receipts.latest_by(rows, "lane")
-    names: set[str] = set(latest)
-    try:
-        config = gate_config(top, sha)
-    except Exception:  # noqa: BLE001 - unreadable: every red counts
-        config = None
-    if config is not None:
-        base_sha = merge_base(top, config.base, sha)
-        changed = changed_files(top, base_sha, sha) if base_sha else None
-        selected = config.lanes if changed is None else lanes_mod.select(config, changed).selected
-        names = {lane.name for lane in selected if not lane.advisory()}
-    return sorted(
-        name
-        for name, row in latest.items()
-        if name in names and row.get("exit") != 0 and not row.get("dirty")
-    )
-
-
 def compose_body(
     body: str,
     closes: list[str],
@@ -320,14 +288,15 @@ def ship(
             file=out,
         )
         return 1
-    red = red_lanes(repo, top, sha)
-    if red:
-        # A PR does not wait on the suite, but it does not merge over one that ran red here:
-        # the quick marker says nothing about a lane it did not run (review of 1.10.0).
+    from rails.check import gate_problems
+
+    problems = gate_problems(repo, top, sha)
+    if problems:
+        # A PR does not wait on the suite, but it does not merge over one that ran red here,
+        # nor without a lane the gate requires: ship arms nothing the gate will fail.
         print(
-            f"rails ship: {', '.join(red)} failed or could not run on {sha[:12]}. A PR does not "
-            "wait on a lane outside the pre-merge set, but it does not ship over a red one (the "
-            f"gate fails on it): fix it, or re-run it green on this commit (`rails check --lane {red[0]}`).",
+            f"rails ship: the gate would fail {sha[:12]}: {'; '.join(problems)}. Fix it, or run "
+            "the lane green on this commit (`rails check --lane <lane>`).",
             file=out,
         )
         return 1

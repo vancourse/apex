@@ -109,16 +109,37 @@ def test_a_lanes_file_that_does_not_parse_refuses_the_push_and_the_leak_check_st
     assert any("FOUND" in m for m in msgs) and not any("1234.56" in m or "1,234.56" in m for m in msgs), msgs
 
 
-def test_an_unresolvable_leak_base_refuses_instead_of_skipping_the_branch(repo, git, commit, monkeypatch):
-    """leak.pushed_lines skips a new branch whose base does not resolve; that was a silent pass."""
+def _found(code, msgs):
+    return code == 1 and any("FOUND" in m for m in msgs) and not any("1234.56" in m or "1,234.56" in m for m in msgs)
+
+
+def test_with_no_base_at_all_the_leak_check_reads_the_whole_history(repo, git, commit, monkeypatch):
+    """leak.pushed_lines skipped a new branch whose base did not resolve: a silent pass."""
     _no_shadow(monkeypatch)
     rid = store.find_repo(repo)
     _snapshot(rid, ["1234.56"])
+    commit(repo, "a.txt", "spent 1,234.56 here\n")
     sha = commit(repo, "lanes.toml", '[settings]\nbase = "origin/nowhere"\n')
     receipts.write_marker(rid, sha, "t", [], quick=True)
-    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
-    code, msgs = githooks.pre_push([], _refs(sha), rid)
-    assert code == 1 and any("no base to diff" in m for m in msgs), msgs
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")  # as a first push to an empty remote
+    assert _found(*githooks.pre_push([], _refs(sha), rid))
+
+
+def test_an_orphan_branch_and_a_head_base_are_leak_checked(repo, git, commit, monkeypatch):
+    """No merge base: the whole history. `base = "HEAD"`: not a remote ref, so origin's is used."""
+    _no_shadow(monkeypatch)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    sha = commit(repo, "a.txt", "spent 1,234.56 here\n")
+    receipts.write_marker(rid, sha, "t", [], quick=True)
+    (repo / "lanes.toml").write_text('[settings]\nbase = "HEAD"\n', encoding="utf-8")  # uncommitted
+    assert _found(*githooks.pre_push([], _refs(sha), rid))
+    (repo / "lanes.toml").unlink()
+    git(repo, "checkout", "-q", "--orphan", "other")
+    git(repo, "rm", "-rfq", ".")
+    orphan = commit(repo, "b.txt", "spent 1,234.56 again\n")
+    receipts.write_marker(rid, orphan, "t", [], quick=True)
+    assert _found(*githooks.pre_push([], [f"refs/heads/other {orphan} refs/heads/other {ZERO}"], rid))
 
 
 def test_a_push_to_an_open_pr_with_a_red_lane_is_refused(repo, commit, monkeypatch):
@@ -140,7 +161,7 @@ def test_a_push_to_an_open_pr_with_a_red_lane_is_refused(repo, commit, monkeypat
     assert githooks.pre_push([], _refs(sha), rid) == (0, [])
     receipts.write(rid, "lane", lane="suite", sha=sha, tree="t", exit=1, secs=3, dirty=False)
     code, msgs = githooks.pre_push([], _refs(sha), rid)
-    assert code == 1 and any("suite failed or could not run" in m and "open PR" in m for m in msgs), msgs
+    assert code == 1 and any("suite: failed" in m and "open PR" in m for m in msgs), msgs
 
 
 def test_open_pr_needs_the_full_marker(repo, commit, monkeypatch):

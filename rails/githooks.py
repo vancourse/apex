@@ -184,33 +184,26 @@ def pre_push(
                 review_refusal(repo, sha, refusal)
                 red_refusal(repo, sha, branch, refusal)
     if sending:
-        base = leak_base(repo, pushes, refusal)
-        if base is None:
-            refusal(
-                "prepush_leak",
-                "rails: refused - the leak check has no base to diff a new branch against (neither "
-                "settings.base nor origin/HEAD, origin/main or origin/master resolves). "
-                "`git fetch origin`, then push.",
-            )
-        else:
-            result = leak.check_lines(
-                repo,
-                leak.pushed_lines(repo.top, ref_lines, base),
-                leak.allowlist_for(repo.top),
-            )
-            if result.code != leak.EXIT_CLEAN:
-                refusal("prepush_leak", "rails: refused - " + result.report())
+        # None (no origin ref at all: a first push to an empty remote) reads the whole history
+        result = leak.check_lines(
+            repo,
+            leak.pushed_lines(repo.top, ref_lines, leak_base(repo, pushes, refusal)),
+            leak.allowlist_for(repo.top),
+        )
+        if result.code != leak.EXIT_CLEAN:
+            refusal("prepush_leak", "rails: refused - " + result.report())
     return (1 if refuse else 0), messages
 
 
 def leak_base(repo: store.RepoId, pushes: list[tuple[str, str]], refusal) -> str | None:
-    """The ref the leak check diffs a new branch against; None when nothing resolves.
+    """The remote-tracking ref the leak check diffs a new branch against; None when none.
 
     ``settings.base`` from the working tree's lanes file; when that does not parse, the push
     is refused for it and the leak check still runs, on the base the pushed commit's own copy
-    names (before 1.10 the hook crashed here and main() chained on unchecked). A base that
-    does not resolve falls back to the origin's default refs: an unresolvable base used to
-    skip every new branch's lines in silence (leak.pushed_lines). Review of 1.10.0.
+    names (before 1.10 the hook crashed here and main() chained on unchecked). A base that is
+    not a remote-tracking ref (``HEAD`` diffs a commit against itself) or does not resolve
+    falls back to the origin's default refs. With none, ``leak.pushed_lines`` reads the
+    pushed commit's whole history, as it does for a branch with no merge base. Review of 1.10.0.
     """
     from rails.check import find_lanes_file, lanes_at
     from rails import lanes as lanes_mod
@@ -235,26 +228,30 @@ def leak_base(repo: store.RepoId, pushes: list[tuple[str, str]], refusal) -> str
                 base = pushed.base
                 break
     for ref in (base, "origin/HEAD", "origin/main", "origin/master"):
-        if ref and git(repo.top, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False):
+        if (
+            ref
+            and git(repo.top, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+            and git(repo.top, "rev-parse", "--symbolic-full-name", ref, check=False).startswith("refs/remotes/")
+        ):
             return ref
     return None
 
 
 def red_refusal(repo: store.RepoId, sha: str, branch: str, refusal) -> None:
-    """A commit pushed to an open PR - which may be armed - carries no red lane, as at ship."""
-    from rails import ship
+    """A commit pushed to an open PR - which may be armed - is one the gate can pass, as at ship."""
+    from rails.check import gate_problems
 
     try:
-        red = ship.red_lanes(repo, repo.top, sha)
+        problems = gate_problems(repo, repo.top, sha)
     except Exception as exc:  # noqa: BLE001 - fail closed
         refusal("prepush_marker", f"rails: refused - the lane receipts could not be read ({type(exc).__name__})")
         return
-    if red:
+    if problems:
         refusal(
             "prepush_marker",
-            f"rails: refused - {', '.join(red)} failed or could not run on {sha[:12]} ({branch}), which goes "
-            "to an open PR that may be armed; the gate fails on a red lane. Fix it, or re-run it green "
-            f"on this commit (`rails check --lane {red[0]}`), then push.",
+            f"rails: refused - the gate would fail {sha[:12]} ({branch}), which goes to an open PR that "
+            f"may be armed: {'; '.join(problems)}. Fix it, or run the lane green on this commit "
+            "(`rails check --lane <lane>`), then push.",
         )
 
 

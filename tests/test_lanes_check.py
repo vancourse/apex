@@ -549,6 +549,8 @@ def test_pr_needs_full_reads_the_committed_base_copy(repo, git, commit):
     assert check.pr_needs_full(repo) is True  # a PR cannot name its own pre-merge set
     assert check.pr_needs_full(repo, "HEAD~1") is True
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert check.pr_needs_full(repo) is True  # the base already contains HEAD: not this PR's base
+    commit(repo, "src/b.py", "y = 2\n")
     assert check.pr_needs_full(repo) is False
     commit(repo, "lanes.toml", "[[lane]\nname = ")
     assert check.pr_needs_full(repo) is True  # does not parse: fail closed
@@ -587,6 +589,31 @@ command = ["{py}", "-c", "import sys; sys.exit({suite_exit})"]
     return text, sha, posted
 
 
+def _problems(rid, repo, sha):
+    return check.gate_problems(rid, repo, sha)
+
+
+def test_a_dirty_green_run_does_not_hide_the_clean_red_before_it(repo, git, commit, py, monkeypatch):
+    """latest_by used to keep the dirty row and then drop it, so the clean red went unseen."""
+    text, sha, posted = _premerge_repo(repo, git, commit, py, monkeypatch)
+    rid = store.find_repo(repo)
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=0, secs=1, dirty=True)
+    assert _problems(rid, repo, sha) == ["suite: failed"]
+    assert check.post(repo, out=io.StringIO(), rerun=False) == 0
+    assert [p["state"] for p in posted if p["context"] == "rails/suite"] == ["failure"]
+
+
+def test_a_pr_that_drops_a_base_quick_lane_is_told_before_the_gate_is(repo, git, commit, py, monkeypatch):
+    """The quick marker proves the PR's own quick set; the gate asks the base's (review of 1.10.0)."""
+    text, _, _ = _premerge_repo(repo, git, commit, py, monkeypatch, suite_exit=0)
+    sha = commit(repo, "lanes.toml", text.replace("quick = true\n", ""))
+    rid = store.find_repo(repo)
+    receipts.write_marker(rid, sha, git(repo, "rev-parse", "HEAD^{tree}"), [], quick=True)
+    assert not check.pr_needs_full(repo)  # the base names a pre-merge set
+    assert _problems(rid, repo, sha) == ["checks: required before merge and not run on this commit"]
+
+
 def _gate_on(text, posted, tree, changed):
     """What the verifier says about what `rails post` actually sent."""
     cfg = lanes.loads(text)
@@ -597,34 +624,30 @@ def _gate_on(text, posted, tree, changed):
 
 def test_what_post_sends_for_a_red_suite_fails_the_gate_and_holds_ship(repo, git, commit, py, monkeypatch):
     """One rule on both sides: ship refuses what the gate would fail (review of 1.10.0)."""
-    from rails import ship
-
     text, sha, posted = _premerge_repo(repo, git, commit, py, monkeypatch)
     rid = store.find_repo(repo)
     assert receipts.has_marker(rid, sha, full=False) and not check.pr_needs_full(repo)
     assert check.post(repo, out=io.StringIO(), rerun=False) == 0
     problems, ok = _gate_on(text, posted, git(repo, "rev-parse", "HEAD^{tree}"), ["src/a.py"])
     assert ok == ["rails/checks"] and [p.split(":")[0] for p in problems] == ["rails/suite"]
-    assert ship.red_lanes(rid, repo, sha) == ["suite"]
+    assert _problems(rid, repo, sha) == ["suite: failed"]
     # a lane that could not run here: post sends a failure, so ship counts it too
     tree = git(repo, "rev-parse", "HEAD^{tree}")
     receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=125, secs=0, dirty=False)
     posted.clear()
     assert check.post(repo, out=io.StringIO(), rerun=False) == 0
-    assert _gate_on(text, posted, tree, ["src/a.py"])[0] and ship.red_lanes(rid, repo, sha) == ["suite"]
+    assert _gate_on(text, posted, tree, ["src/a.py"])[0] and _problems(rid, repo, sha) == ["suite: could not run"]
 
 
 def test_a_pr_cannot_hide_a_red_suite_by_marking_it_advisory(repo, git, commit, py, monkeypatch):
     """Advisory is read from the copy the gate reads, not the PR's own (review of 1.10.0)."""
-    from rails import ship
-
     text, _, posted = _premerge_repo(repo, git, commit, py, monkeypatch)
     edited = text.replace('name = "suite"\n', 'name = "suite"\nadvisory_until = "2999-01-01"\n')
     sha = commit(repo, "lanes.toml", edited)
     check.check(repo, out=io.StringIO())
     assert check.check(repo, quick=True, out=io.StringIO()) == 0
     rid = store.find_repo(repo)
-    assert ship.red_lanes(rid, repo, sha) == ["suite"]
+    assert _problems(rid, repo, sha) == ["suite: failed"]
     assert check.post(repo, out=io.StringIO(), rerun=False) == 0
     assert "rails/suite" in [p["context"] for p in posted]  # not withheld
     problems, _ = _gate_on(text, posted, git(repo, "rev-parse", "HEAD^{tree}"), ["src/a.py", "lanes.toml"])
