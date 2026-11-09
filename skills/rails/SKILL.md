@@ -18,11 +18,13 @@ One line of work = one claim, one worktree, one branch, one PR, many commits.
    concept row, limit name) before code that uses it.
 4. **Build and commit.** Tests red first, as the production role, on planted data. Commit freely:
    rails never blocks a commit.
-5. **`rails check`** runs every lane the diff selects (`rails/lanes.toml`) and seals a marker for
-   HEAD. Long lanes: run it in the background, or one lane at a time with `--lane`. A lane that
-   cannot run (Docker down) fails with that reason: fix the environment, never skip it.
-6. **Push.** The pre-push hook wants the marker (`--quick` before a PR exists, full after). No
-   consent ceremony; the operator's word is `hold`.
+5. **`rails check --quick`** runs the pre-merge lanes the diff selects (the lanes marked `quick` in
+   `rails/lanes.toml`) and seals a marker for HEAD: that is all a PR waits on. The suite and the
+   browser walks run after merge, on the base tip (`rails trunk`); plain `rails check` runs every
+   selected lane, by hand. A repo whose lanes file marks no lane `quick` needs the full `rails check`.
+   A lane that cannot run (Docker down) fails with that reason: fix the environment, never skip it.
+6. **Push.** The pre-push hook wants the marker `rails ship` takes, before and after the PR opens.
+   No consent ceremony; the operator's word is `hold`.
 7. **Review** a change to anything but prose: run the `rails:reviewer-coop` and `rails:reviewer-adversary`
    agents on the diff (each given only the diff and the intent), save each report, then
    `rails review record --coop <file> --adversary <file>` (on a clean, committed tree: the voices read the

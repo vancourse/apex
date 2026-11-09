@@ -27,7 +27,7 @@ Schema::
     command = ["uv", "run", "pytest", "-q"]   # argv, never a shell string
     env = { DATABASE_URL = "..." }
     timeout_min = 20
-    quick = false                     # included in `rails check --quick`
+    quick = false                     # pre-merge: `rails check --quick` runs it, the PR gate requires it
     needs = ["postgres"]              # prerequisites: docker | postgres | node | pnpm | uv
     advisory_until = "2026-10-20"     # optional: runs and reports, gates nothing, until this date
     lock = "suite"                    # optional: wait for this machine-wide lock first; the wait is outside timeout_min
@@ -35,6 +35,13 @@ Schema::
     trunk_command = ["uv", "run", "pytest", "-q"]   # optional: what `rails trunk` runs on the base tip after merges
     trunk_rerun = ["uv", "run", "pytest", "-q"]     # with trunk_command: reruns failed test ids (appended)
     trunk_timeout_min = 120           # with trunk_command: its timeout (default: twice timeout_min)
+
+**Pre-merge lanes** (1.10.0). A file that marks any lane ``quick`` names its pre-merge
+set: those lanes, where the diff selects them, are all a pull request must pass before it
+merges. ``rails check --quick`` runs them; ``rails ship`` and a push to an open PR take
+their marker; the PR gate requires them alone. Every other lane runs after merge
+(``rails trunk``, for a lane with ``trunk_command``) or by hand (``rails check``). A file
+with no quick lane gates as before 1.10: every selected lane, and the full marker.
 
 Globs: ``**`` spans any number of path segments (including none), ``*`` and
 ``?`` stay inside one segment, a trailing ``/`` matches everything under that
@@ -149,6 +156,11 @@ class LaneConfig:
 
     def context(self, lane: Lane | str) -> str:
         return self.status_prefix + (lane if isinstance(lane, str) else lane.name)
+
+    def premerge(self) -> bool:
+        """Whether the lanes marked ``quick`` are this repo's pre-merge set (see the module
+        docstring). False for a file with no quick lane: it gates every selected lane."""
+        return any(lane.quick for lane in self.lanes)
 
 
 def glob_to_regex(pattern: str) -> re.Pattern[str]:

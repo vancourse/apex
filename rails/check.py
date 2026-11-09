@@ -1,7 +1,7 @@
 """`rails check` and `rails post`: CI on the laptop, verified by CI in seconds.
 
     rails check            run every lane the diff selects; seal a marker when all pass
-    rails check --quick    only lanes marked quick (the pre-PR push requirement)
+    rails check --quick    only lanes marked quick: the pre-merge lanes a PR needs (1.10.0)
     rails check --post     ...then post one `rails/<lane>` commit status per lane
     rails check --lane X   run one lane (repeatable); never writes the full marker
     rails post             post statuses from the receipts already written for HEAD
@@ -54,6 +54,22 @@ def find_lanes_file(top: Path) -> Path | None:
         if (top / rel).is_file():
             return top / rel
     return None
+
+
+def pr_needs_full(top: Path) -> bool:
+    """Whether a pull request's commit needs the FULL marker (`rails ship`, a push to an open PR).
+
+    False when the lanes file names its pre-merge lanes (any lane marked ``quick``, 1.10.0):
+    the quick marker proves them, the PR gate requires nothing else, and the rest run after
+    merge. True with no lanes file, no quick lane, or a file that does not parse: fail closed.
+    """
+    lanes_file = find_lanes_file(top)
+    if lanes_file is None:
+        return True
+    try:
+        return not lanes_mod.load(lanes_file).premerge()
+    except (OSError, ValueError, KeyError):  # tomllib.TOMLDecodeError is a ValueError
+        return True
 
 
 def _postgres_reachable() -> bool:

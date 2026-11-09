@@ -5,7 +5,7 @@ deny; the file that enforces it is named.
 
 ## Commands
 
-- `rails check` -- the lanes this diff selects (`lanes.toml`). `--quick` before an early push.
+- `rails check` -- the lanes this diff selects (`lanes.toml`). `--quick`: the pre-merge lanes only (those marked `quick`), which is all `rails ship` and the PR gate ask for when the file marks any.
 - `rails ship` -- one PR per line of work: opens it Ready, arms auto-squash, binds the monitor.
 - `uv run pytest -q` -- backend; needs Postgres (`DATABASE_URL` is the admin DSN; tests create and drop `rails_planted_*` databases only).
 - `pnpm --dir frontend run check` -- lint, typecheck, vitest.

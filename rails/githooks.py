@@ -11,7 +11,8 @@ pre-push refuses, in order:
   * a ref carrying history the repo rewrote away (``rails history retire``);
   * no acked intent, for an agent's push (``prepush_intent``);
   * no check marker for the pushed commit: ``--quick`` while the branch has no
-    open PR, the full marker once one exists (a gh error reads as open);
+    open PR; once one exists (a gh error reads as open), the marker ``rails ship``
+    takes - the quick one when the lanes file names pre-merge lanes (1.10.0), else full;
   * a code tree pushed to an open PR - which may be armed - with no review receipt
     covering it, or one with open must-fix items (``ship_review``);
   * the leak check: a value matched (3) or no fresh snapshot (4). Fails closed.
@@ -163,9 +164,15 @@ def pre_push(
             pushes.append((parts[2].removeprefix("refs/heads/"), parts[1]))
     if pushes and not is_operator:
         intent_refusal(repo, refusal)
-    if not is_operator:
+    if not is_operator and pushes:
+        from rails.check import pr_needs_full
+
+        # A push to an open PR takes the marker `rails ship` takes (1.10.0): with pre-merge
+        # lanes named, the quick one, so a fix pushed after ship waits on no suite either.
+        pr_full = pr_needs_full(repo.top)
         for branch, sha in pushes:
-            full = open_pr(repo, branch)
+            is_open = open_pr(repo, branch)
+            full = is_open and pr_full
             if not receipts.has_marker(repo, sha, full=full):
                 need = "rails check" if full else "rails check --quick"
                 refusal(
@@ -173,7 +180,7 @@ def pre_push(
                     f"rails: refused - no {'full' if full else 'quick'} check marker for {sha[:12]} ({branch}).\n"
                     f"  run `{need}` on this commit, then push again (it never blocks a commit).",
                 )
-            if full:
+            if is_open:
                 review_refusal(repo, sha, refusal)
     if sending:
         from rails.check import find_lanes_file

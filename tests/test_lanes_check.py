@@ -484,8 +484,71 @@ def _st(state, tree="abcdef123456789"):
     return {"state": state, "description": f"tree={tree[:12]} 10s rails-1.0.0 local"}
 
 
+#: CONFIG with no lane marked quick: no pre-merge set, so every selected lane gates (before 1.10).
+CONFIG_NO_QUICK = CONFIG.replace("quick = true\n", "")
+
+#: A pre-merge set (1.10.0): checks and frontend are quick; the suite runs after merge on the
+#: trunk; the walk is neither.
+PREMERGE = """
+[settings]
+base = "origin/main"
+all_lanes_on = ["lanes.toml"]
+[[lane]]
+name = "checks"
+always = true
+quick = true
+command = ["true"]
+[[lane]]
+name = "suite"
+paths = ["**"]
+command = ["true"]
+trunk_command = ["true"]
+[[lane]]
+name = "frontend"
+paths = ["frontend/"]
+quick = true
+command = ["true"]
+[[lane]]
+name = "walk"
+paths = ["frontend/e2e/"]
+command = ["true"]
+trunk_command = ["true"]
+"""
+
+
+def test_verifier_requires_only_the_premerge_lanes_the_diff_selects():
+    """The diff selects all four; the gate asks for the two pre-merge ones (operator 2026-11-08)."""
+    cfg = lanes.loads(PREMERGE)
+    changed = ["src/x.py", "frontend/a.ts", "frontend/e2e/b.spec.ts"]
+    assert [l.name for l in lanes.select(cfg, changed).selected] == ["checks", "suite", "frontend", "walk"]
+    needed = verify.required(cfg, changed)
+    assert [l.name for l in needed] == ["checks", "frontend"]
+    tree = "abcdef1234567890"
+    quick_only = {"rails/checks": _st("success", tree), "rails/frontend": _st("success", tree)}
+    assert verify.evaluate(cfg, needed, quick_only, tree) == ([], ["rails/checks", "rails/frontend"])
+    assert [l.name for l in verify.required(cfg, ["src/x.py"])] == ["checks"]  # frontend not selected
+
+
+def test_an_edit_to_the_lanes_file_requires_only_the_premerge_set():
+    """`all_lanes_on` selects every lane; the gate still asks only the pre-merge ones."""
+    cfg = lanes.loads(PREMERGE)
+    assert [l.name for l in verify.required(cfg, ["lanes.toml"])] == ["checks", "frontend"]
+    assert [l.name for l in verify.required(cfg, None)] == ["checks", "frontend"]  # 3,000+ files
+
+
+def test_pr_needs_full_only_without_a_premerge_set(tmp_path):
+    assert check.pr_needs_full(tmp_path) is True  # no lanes file
+    (tmp_path / "lanes.toml").write_text(PREMERGE, encoding="utf-8")
+    assert check.pr_needs_full(tmp_path) is False
+    (tmp_path / "lanes.toml").write_text(CONFIG_NO_QUICK, encoding="utf-8")
+    assert check.pr_needs_full(tmp_path) is True
+    (tmp_path / "lanes.toml").write_text("[[lane]\nname = ", encoding="utf-8")
+    assert check.pr_needs_full(tmp_path) is True  # does not parse: fail closed
+
+
 def test_verifier_requires_every_selected_lane():
-    cfg = lanes.loads(CONFIG)
+    """With no lane marked quick, every selected lane gates, as before 1.10."""
+    cfg = lanes.loads(CONFIG_NO_QUICK)
     needed = verify.required(cfg, ["src/x.py"])
     tree = "abcdef1234567890"
     ok = {"rails/checks": _st("success", tree), "rails/backend": _st("success", tree)}
@@ -505,7 +568,7 @@ def test_verifier_requires_every_selected_lane():
 
 
 def test_verifier_treats_unlistable_diff_as_every_lane():
-    cfg = lanes.loads(CONFIG)
+    cfg = lanes.loads(CONFIG_NO_QUICK)
     assert [l.name for l in verify.required(cfg, None)] == [
         "checks",
         "backend",

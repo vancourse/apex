@@ -1,5 +1,9 @@
 """The PR gate: does the head SHA carry a green `rails/<lane>` status for every lane its diff needs?
 
+**Which lanes.** The pre-merge lanes the diff selects: those marked ``quick``, when the file
+marks any (1.10.0); the suite and the walks then run after merge, on the trunk. A file with
+no quick lane requires every lane the diff selects.
+
 Runs inside GitHub Actions (``actions/verify-lanes``), stdlib only, no checkout
 needed: the PR's changed files, the lanes file and the statuses all come from
 the REST API. Billed time is the job's spin-up plus a few API calls.
@@ -91,8 +95,15 @@ class Api:
 
 
 def required(config: lanes_mod.LaneConfig, changed: list[str] | None, today=None) -> list[lanes_mod.Lane]:
-    """The lanes this diff must prove: selected, and not advisory today."""
+    """The lanes this diff must prove before it merges: selected, pre-merge, not advisory today.
+
+    Pre-merge is the lanes marked ``quick`` when the file marks any (1.10.0): a pull request
+    never waits on the suite or a browser walk, which run on the base tip after merge
+    (``rails trunk``). A file with no quick lane requires every selected lane, as before.
+    """
     lanes = list(config.lanes) if changed is None else lanes_mod.select(config, changed).selected
+    if config.premerge():
+        lanes = [lane for lane in lanes if lane.quick]
     return [lane for lane in lanes if not lane.advisory(today)]
 
 

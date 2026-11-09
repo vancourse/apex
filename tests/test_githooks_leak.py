@@ -52,7 +52,35 @@ def test_push_without_marker_refused(repo, commit, monkeypatch):
     assert githooks.pre_push([], _refs(sha), rid) == (0, [])
 
 
+def test_open_pr_takes_the_quick_marker_when_the_lanes_name_a_premerge_set(repo, commit, monkeypatch):
+    """A fix pushed to an open PR takes the marker `rails ship` took (1.10.0); the review stays.
+
+    Before 1.10 the first commit after ship needed the full marker: on jarvis that was every
+    lane, about 75 minutes, for a PR whose diff touched the lanes file.
+    """
+    _no_shadow(monkeypatch)
+    monkeypatch.setattr(githooks, "open_pr", lambda repo, branch: True)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    (repo / "lanes.toml").write_text(
+        '[settings]\nbase = "origin/main"\n'
+        '[[lane]]\nname = "checks"\nalways = true\nquick = true\ncommand = ["true"]\n'
+        '[[lane]]\nname = "suite"\nalways = true\ncommand = ["true"]\ntrunk_command = ["true"]\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    sha = commit(repo, "a.py", "x = 1\n")
+    code, msgs = githooks.pre_push([], _refs(sha), rid)
+    assert code == 1 and any("no quick check marker" in m for m in msgs), msgs
+    receipts.write_marker(rid, sha, "t", ["checks"], quick=True)
+    code, msgs = githooks.pre_push([], _refs(sha), rid)
+    assert not any("check marker" in m for m in msgs), msgs
+    # the open PR's review is still asked: auto-merge merges whatever is pushed
+    assert code == 1 and any("open PR" in m and "rails review record" in m for m in msgs), msgs
+
+
 def test_open_pr_needs_the_full_marker(repo, commit, monkeypatch):
+    """No lanes file, so no pre-merge set: an open PR's push asks the full marker, as before 1.10."""
     _no_shadow(monkeypatch)
     monkeypatch.setattr(githooks, "open_pr", lambda repo, branch: True)
     rid = store.find_repo(repo)

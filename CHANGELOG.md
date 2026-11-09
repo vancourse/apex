@@ -4,6 +4,32 @@ All notable changes to rails (formerly apex) are documented here. Format follows
 
 ---
 
+## [1.10.0] — 2026-11-08
+
+### Changed
+- **A pull request waits on its pre-merge lanes only** (operator 2026-11-08). A lanes file
+  that marks any lane `quick` now names its pre-merge set. Where the diff selects those lanes,
+  they are all a PR must pass before it merges:
+  - `rails check --quick` runs them.
+  - `rails ship` takes their marker.
+  - The verifier (`actions/verify-lanes`) requires those lanes alone.
+
+  The suite and the browser walks run after merge, on the base tip (`rails trunk`), or by hand
+  with `rails check`. On jarvis on 2026-11-08, `rails ship` asked for the full marker on a PR
+  that edited `rails/lanes.toml` (`all_lanes_on`), which meant every lane, about 75 minutes.
+  The operator shipped it on the quick check by hand and asked for that to be the default.
+- **A push to an open PR takes the marker `rails ship` takes.** Before, the first fix pushed
+  after ship needed the full marker, which brought the same wait back. The review receipt for
+  an open PR is still required (`ship_review`): auto-merge merges whatever is pushed.
+- **A lanes file with no quick lane gates as before.** The verifier requires every selected
+  lane, and `rails ship` and an open PR's push need the full marker. A missing or unparsable
+  lanes file also needs the full marker.
+- **The kit's `walk` lane no longer gates a kit app's PR.** It is not quick and has no
+  `trunk_command`, so it runs through `rails check` by hand and in `rails walk` after ship.
+  Mark it `quick = true` to keep it before merge.
+
+---
+
 ## [1.9.0] — 2026-10-25
 
 ### Changed
