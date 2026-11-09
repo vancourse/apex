@@ -877,10 +877,13 @@ def test_ship_refuses_a_commit_whose_suite_ran_red(repo, git, commit, monkeypatc
     receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=1, secs=9, dirty=False)
     out = io.StringIO()
     assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=out) == 1
-    assert "suite ran and failed" in out.getvalue() and "rails check --lane suite" in out.getvalue()
+    assert "suite failed or could not run" in out.getvalue() and "rails check --lane suite" in out.getvalue()
     assert calls["merge"] == [] and not [c for c in calls["api"] if c[0] == "repos/acme/app/pulls"]
+    # "could not run here" is posted as a failure and the gate fails on it, so it holds ship too
     receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=125, secs=0, dirty=False)
-    assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=io.StringIO()) == 0  # could not run
+    assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=io.StringIO()) == 1
+    receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=0, secs=9, dirty=False)
+    assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=io.StringIO()) == 0  # re-run green
 
 
 def test_ship_with_a_premerge_set_and_no_marker_names_the_quick_check(repo, commit):

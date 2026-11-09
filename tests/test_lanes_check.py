@@ -554,6 +554,81 @@ def test_pr_needs_full_reads_the_committed_base_copy(repo, git, commit):
     assert check.pr_needs_full(repo) is True  # does not parse: fail closed
     commit(repo, "lanes.toml", PREMERGE.replace('base = "origin/main"', 'base = "origin/nowhere"'))
     assert check.pr_needs_full(repo) is True  # the base does not resolve: fail closed
+    commit(repo, "lanes.toml", PREMERGE.replace('base = "origin/main"', 'base = "HEAD"'))
+    assert check.pr_needs_full(repo) is True  # not a remote-tracking ref: a PR may not be its own base
+
+
+def _premerge_repo(repo, git, commit, py, monkeypatch, *, suite_exit=9):
+    """A repo whose base (origin/main) names a pre-merge set - checks quick, suite not - and a
+    commit on top that selects both, checked in full and quick, with post's gh call captured."""
+    text = f"""
+[settings]
+base = "origin/main"
+[[lane]]
+name = "checks"
+always = true
+quick = true
+command = ["{py}", "-c", "print('ok')"]
+[[lane]]
+name = "suite"
+always = true
+command = ["{py}", "-c", "import sys; sys.exit({suite_exit})"]
+"""
+    commit(repo, "lanes.toml", text)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    sha = commit(repo, "src/a.py", "x = 1\n")
+    check.check(repo, out=io.StringIO())  # suite runs and its receipt says what it said
+    assert check.check(repo, quick=True, out=io.StringIO()) == 0
+    posted = []
+    monkeypatch.setattr(check, "origin_slug", lambda top: "acme/app")
+    monkeypatch.setattr(
+        check, "gh_api", lambda top, path, method="GET", payload=None: posted.append(payload)
+    )
+    return text, sha, posted
+
+
+def _gate_on(text, posted, tree, changed):
+    """What the verifier says about what `rails post` actually sent."""
+    cfg = lanes.loads(text)
+    statuses = {p["context"]: {"state": p["state"], "description": p["description"]} for p in posted}
+    needed = verify.required(cfg, changed)
+    return verify.evaluate(cfg, needed, statuses, tree, lanes.select(cfg, changed).selected)
+
+
+def test_what_post_sends_for_a_red_suite_fails_the_gate_and_holds_ship(repo, git, commit, py, monkeypatch):
+    """One rule on both sides: ship refuses what the gate would fail (review of 1.10.0)."""
+    from rails import ship
+
+    text, sha, posted = _premerge_repo(repo, git, commit, py, monkeypatch)
+    rid = store.find_repo(repo)
+    assert receipts.has_marker(rid, sha, full=False) and not check.pr_needs_full(repo)
+    assert check.post(repo, out=io.StringIO(), rerun=False) == 0
+    problems, ok = _gate_on(text, posted, git(repo, "rev-parse", "HEAD^{tree}"), ["src/a.py"])
+    assert ok == ["rails/checks"] and [p.split(":")[0] for p in problems] == ["rails/suite"]
+    assert ship.red_lanes(rid, repo, sha) == ["suite"]
+    # a lane that could not run here: post sends a failure, so ship counts it too
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=125, secs=0, dirty=False)
+    posted.clear()
+    assert check.post(repo, out=io.StringIO(), rerun=False) == 0
+    assert _gate_on(text, posted, tree, ["src/a.py"])[0] and ship.red_lanes(rid, repo, sha) == ["suite"]
+
+
+def test_a_pr_cannot_hide_a_red_suite_by_marking_it_advisory(repo, git, commit, py, monkeypatch):
+    """Advisory is read from the copy the gate reads, not the PR's own (review of 1.10.0)."""
+    from rails import ship
+
+    text, _, posted = _premerge_repo(repo, git, commit, py, monkeypatch)
+    edited = text.replace('name = "suite"\n', 'name = "suite"\nadvisory_until = "2999-01-01"\n')
+    sha = commit(repo, "lanes.toml", edited)
+    check.check(repo, out=io.StringIO())
+    assert check.check(repo, quick=True, out=io.StringIO()) == 0
+    rid = store.find_repo(repo)
+    assert ship.red_lanes(rid, repo, sha) == ["suite"]
+    assert check.post(repo, out=io.StringIO(), rerun=False) == 0
+    assert "rails/suite" in [p["context"] for p in posted]  # not withheld
+    problems, _ = _gate_on(text, posted, git(repo, "rev-parse", "HEAD^{tree}"), ["src/a.py", "lanes.toml"])
+    assert [p.split(":")[0] for p in problems] == ["rails/suite"]
 
 
 def test_a_file_whose_quick_lanes_are_all_advisory_gates_every_selected_lane():

@@ -23,8 +23,9 @@ One line of work = one claim, one worktree, one branch, one PR, many commits.
    browser walks run after merge, on the base tip (`rails trunk`); plain `rails check` runs every
    selected lane, by hand. A repo whose lanes file marks no lane `quick` needs the full `rails check`.
    A lane that cannot run (Docker down) fails with that reason: fix the environment, never skip it.
-6. **Push.** The pre-push hook wants the marker `rails ship` takes, before and after the PR opens.
-   No consent ceremony; the operator's word is `hold`.
+6. **Push.** The pre-push hook wants the quick marker before a PR opens, and after it the marker
+   `rails ship` takes, with no lane red on the pushed commit. No consent ceremony; the operator's
+   word is `hold`.
 7. **Review** a change to anything but prose: run the `rails:reviewer-coop` and `rails:reviewer-adversary`
    agents on the diff (each given only the diff and the intent), save each report, then
    `rails review record --coop <file> --adversary <file>` (on a clean, committed tree: the voices read the

@@ -220,33 +220,35 @@ def unreceipted_absences(body: str) -> list[str]:
     ]
 
 
-#: A lane receipt's exit for "could not run here" (Docker down, a tool missing): not a verdict
-#: on the code, so it does not hold a ship for a lane outside the pre-merge set.
-_COULD_NOT_RUN = 125
-
-
 def red_lanes(repo: store.RepoId, top: Path, sha: str) -> list[str]:
-    """Lanes whose latest receipt for ``sha`` ran over the committed tree and failed.
+    """Selected lanes whose latest receipt for ``sha`` is not green: the reds the gate fails on.
 
-    Advisory lanes are left out (they gate nothing, and `rails post` withholds their reds),
-    as is a lane that could not run here. Under a full marker the list is empty by
-    construction; under a quick one it names a suite or a walk someone ran and saw fail.
+    The same rule as the gate's (verify.evaluate) and the same statuses `rails post` sends:
+    any non-zero exit counts, "could not run here" (125) included, since post sends it as a
+    failure (review of 1.10.0). Lanes come from the copy the gate reads (``gate_config``), so
+    a PR cannot mark its own red suite advisory or unselect it; a dirty run is about no
+    commit. With no readable lanes file, every red counts.
     """
-    from rails.check import find_lanes_file
     from rails import lanes as lanes_mod
+    from rails.check import gate_config
+    from rails.gitutil import changed_files, merge_base
 
-    advisory: set[str] = set()
-    lanes_file = find_lanes_file(top)
-    if lanes_file:
-        try:
-            advisory = {lane.name for lane in lanes_mod.load(lanes_file).lanes if lane.advisory()}
-        except Exception:  # noqa: BLE001 - an unreadable file counts every red
-            advisory = set()
     rows = [r for r in receipts.read(repo, "lane", sha=sha) if receipts.valid(r)]
+    latest = receipts.latest_by(rows, "lane")
+    names: set[str] = set(latest)
+    try:
+        config = gate_config(top, sha)
+    except Exception:  # noqa: BLE001 - unreadable: every red counts
+        config = None
+    if config is not None:
+        base_sha = merge_base(top, config.base, sha)
+        changed = changed_files(top, base_sha, sha) if base_sha else None
+        selected = config.lanes if changed is None else lanes_mod.select(config, changed).selected
+        names = {lane.name for lane in selected if not lane.advisory()}
     return sorted(
         name
-        for name, row in receipts.latest_by(rows, "lane").items()
-        if row.get("exit") not in (0, _COULD_NOT_RUN) and not row.get("dirty") and name not in advisory
+        for name, row in latest.items()
+        if name in names and row.get("exit") != 0 and not row.get("dirty")
     )
 
 
@@ -323,9 +325,9 @@ def ship(
         # A PR does not wait on the suite, but it does not merge over one that ran red here:
         # the quick marker says nothing about a lane it did not run (review of 1.10.0).
         print(
-            f"rails ship: {', '.join(red)} ran and failed on {sha[:12]}. A PR does not wait on "
-            "a lane outside the pre-merge set, but it does not ship over a red one: fix it, or "
-            f"re-run it on this commit (`rails check --lane {red[0]}`).",
+            f"rails ship: {', '.join(red)} failed or could not run on {sha[:12]}. A PR does not "
+            "wait on a lane outside the pre-merge set, but it does not ship over a red one (the "
+            f"gate fails on it): fix it, or re-run it green on this commit (`rails check --lane {red[0]}`).",
             file=out,
         )
         return 1

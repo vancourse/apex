@@ -94,16 +94,53 @@ def test_an_uncommitted_quick_flag_does_not_relax_an_open_prs_push(repo, commit,
     assert code == 1 and any("no full check marker" in m for m in msgs), msgs
 
 
-def test_a_lanes_file_that_does_not_parse_refuses_the_push(repo, commit, monkeypatch):
+def test_a_lanes_file_that_does_not_parse_refuses_the_push_and_the_leak_check_still_runs(
+    repo, commit, monkeypatch
+):
     """Before 1.10 the leak section crashed on it, and main() chained on with the push unchecked."""
     _no_shadow(monkeypatch)
     rid = store.find_repo(repo)
     _snapshot(rid, ["1234.56"])
-    sha = commit(repo, "a.txt", "plain\n")
+    sha = commit(repo, "a.txt", "spent 1,234.56 here\n")
     receipts.write_marker(rid, sha, "t", ["checks"], quick=True)
     (repo / "lanes.toml").write_text("[[lane]\nname = ", encoding="utf-8")
     code, msgs = githooks.pre_push([], _refs(sha), rid)
-    assert code == 1 and any("does not parse" in m and "leak check" in m for m in msgs), msgs
+    assert code == 1 and any("does not parse" in m for m in msgs), msgs
+    assert any("FOUND" in m for m in msgs) and not any("1234.56" in m or "1,234.56" in m for m in msgs), msgs
+
+
+def test_an_unresolvable_leak_base_refuses_instead_of_skipping_the_branch(repo, git, commit, monkeypatch):
+    """leak.pushed_lines skips a new branch whose base does not resolve; that was a silent pass."""
+    _no_shadow(monkeypatch)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    sha = commit(repo, "lanes.toml", '[settings]\nbase = "origin/nowhere"\n')
+    receipts.write_marker(rid, sha, "t", [], quick=True)
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    code, msgs = githooks.pre_push([], _refs(sha), rid)
+    assert code == 1 and any("no base to diff" in m for m in msgs), msgs
+
+
+def test_a_push_to_an_open_pr_with_a_red_lane_is_refused(repo, commit, monkeypatch):
+    """Auto-merge merges whatever the branch holds; a red suite on it is refused, as at ship."""
+    _no_shadow(monkeypatch)
+    monkeypatch.setattr(githooks, "open_pr", lambda repo, branch: True)
+    monkeypatch.setattr(githooks, "review_refusal", lambda repo, sha, refusal: None)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    commit(
+        repo,
+        "lanes.toml",
+        '[settings]\nbase = "origin/main"\n'
+        '[[lane]]\nname = "checks"\nalways = true\nquick = true\ncommand = ["true"]\n'
+        '[[lane]]\nname = "suite"\nalways = true\ncommand = ["true"]\n',
+    )
+    sha = commit(repo, "a.py", "x = 1\n")
+    receipts.write_marker(rid, sha, "t", ["checks"], quick=True)
+    assert githooks.pre_push([], _refs(sha), rid) == (0, [])
+    receipts.write(rid, "lane", lane="suite", sha=sha, tree="t", exit=1, secs=3, dirty=False)
+    code, msgs = githooks.pre_push([], _refs(sha), rid)
+    assert code == 1 and any("suite failed or could not run" in m and "open PR" in m for m in msgs), msgs
 
 
 def test_open_pr_needs_the_full_marker(repo, commit, monkeypatch):

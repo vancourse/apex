@@ -58,33 +58,47 @@ def find_lanes_file(top: Path) -> Path | None:
 
 
 def lanes_at(top: Path, rev: str) -> lanes_mod.LaneConfig | None:
-    """The lanes file as committed at ``rev``; None when ``rev`` has none. Raises when it
-    does not parse, or when ``rev`` does not resolve."""
+    """The lanes file as committed at ``rev``; None when ``rev`` has none. Raises when ``rev``
+    does not resolve, or when its file cannot be read or does not parse."""
     git(top, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
     for rel in LANES_FILES:
-        text = git(top, "show", f"{rev}:{rel}", check=False)
-        if text:
-            return lanes_mod.loads(text)
+        try:
+            git(top, "cat-file", "-e", f"{rev}:{rel}")
+        except GitError:
+            continue  # not in that commit
+        return lanes_mod.loads(git(top, "show", f"{rev}:{rel}"))  # present but unreadable: raises
     return None
+
+
+def gate_config(top: Path, rev: str = "HEAD") -> lanes_mod.LaneConfig | None:
+    """The lanes file the PR gate reads for a PR whose head is ``rev`` (rails/verify.py): as
+    committed on the base ref (``settings.base`` in ``rev``'s copy), or ``rev``'s own copy
+    when the base has none (an adoption PR). Never the working tree, which nobody pushed.
+
+    None when ``rev`` has no lanes file. Raises when anything cannot be read or parsed, and
+    when the base named is not a remote-tracking ref: a PR that names ``HEAD`` as its base
+    must not pick its own rule (review of 1.10.0).
+    """
+    own = lanes_at(top, rev)
+    if own is None:
+        return None
+    if not git(top, "rev-parse", "--symbolic-full-name", own.base).startswith("refs/remotes/"):
+        raise GitError(f"settings.base {own.base!r} is not a remote-tracking ref")
+    return lanes_at(top, own.base) or own
 
 
 def pr_needs_full(top: Path, rev: str = "HEAD") -> bool:
     """Whether a pull request's commit ``rev`` needs the FULL marker (`rails ship`, a push to
     an open PR).
 
-    False when the lanes file names a pre-merge set (a gating lane marked ``quick``, 1.10.0):
-    the quick marker proves it, the PR gate requires nothing else, and the rest run after
-    merge. The file is the one the gate reads: as committed on the base ref (``settings.base``
-    in ``rev``'s copy), or ``rev``'s own copy when the base has none (an adoption PR) - never
-    the working tree, which nobody pushed (review of 1.10.0). True when there is no lanes
-    file, no pre-merge set, or anything cannot be read or parsed: fail closed.
+    False when the lanes file the gate reads (``gate_config``) names a pre-merge set (a
+    gating lane marked ``quick``, 1.10.0): the quick marker proves it, the PR gate requires
+    nothing else, and the rest run after merge. True when there is no lanes file, no
+    pre-merge set, or anything cannot be read or parsed: fail closed.
     """
     try:
-        own = lanes_at(top, rev)
-        if own is None:
-            return True
-        config = lanes_at(top, own.base) or own
-        return not config.premerge()
+        config = gate_config(top, rev)
+        return config is None or not config.premerge()
     except Exception:  # noqa: BLE001 - an unreadable base or a broken file asks the full marker
         return True
 
@@ -690,6 +704,10 @@ def post(cwd: Path, *, out=sys.stdout, rerun: bool = True) -> int:
     config = (
         lanes_mod.load(lanes_file) if lanes_file else lanes_mod.LaneConfig(lanes=[])
     )
+    try:
+        gate = gate_config(top)
+    except Exception:  # noqa: BLE001 - unreadable: the working tree's copy alone decides
+        gate = None
     slug = origin_slug(top)
     if slug is None:
         print("rails post: origin is not a GitHub remote", file=out)
@@ -712,9 +730,11 @@ def post(cwd: Path, *, out=sys.stdout, rerun: bool = True) -> int:
                 file=out,
             )
             continue
+        # Withheld only when the gate's own copy calls it advisory too: a PR that marks its
+        # suite advisory must not hide a red suite from the gate (review of 1.10.0).
         advisory = any(
             lane.name == lane_name and lane.advisory() for lane in config.lanes
-        )
+        ) and (gate is None or any(lane.name == lane_name and lane.advisory() for lane in gate.lanes))
         if advisory and row.get("exit") != 0:
             # A red status for a lane that gates nothing reads as a broken PR and
             # wakes every CI monitor. It is reported locally and in the PR body.

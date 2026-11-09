@@ -218,6 +218,10 @@ def main() -> int:
             "    rails check --quick --post   (the pre-merge lanes; `rails check --post` when the lanes file marks none quick)"
         )
         print(
+            "A red lane the gate does not require: re-run it green on this commit"
+            " (`rails check --lane <lane> --post`), or fix it."
+        )
+        print(
             "A status for another tree means the commit changed after the check: re-run it."
         )
         return 1
