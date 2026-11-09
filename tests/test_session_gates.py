@@ -714,7 +714,10 @@ def _ship_fixture(repo, git, commit, monkeypatch, *, lanes_toml=None, quick=Fals
         (repo / "lanes.toml").write_text(lanes_toml, encoding="utf-8", newline="\n")
     sha = commit(repo, "a.txt", "x\n")
     rid = store.find_repo(repo)
-    receipts.write_marker(rid, sha, git(repo, "rev-parse", "HEAD^{tree}"), ["checks"], quick=quick)
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    receipts.write_marker(rid, sha, tree, ["checks"], quick=quick)
+    # what `rails check` leaves beside its marker: the gate would ask for a green `checks`
+    receipts.write(rid, "lane", lane="checks", sha=sha, tree=tree, exit=0, secs=1, dirty=False)
     calls = {"api": [], "gh": [], "merge": []}
 
     def fake_gh(top, *args, check=True, timeout=60):

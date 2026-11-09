@@ -158,6 +158,7 @@ def test_a_push_to_an_open_pr_with_a_red_lane_is_refused(repo, commit, monkeypat
     )
     sha = commit(repo, "a.py", "x = 1\n")
     receipts.write_marker(rid, sha, "t", ["checks"], quick=True)
+    receipts.write(rid, "lane", lane="checks", sha=sha, tree="t", exit=0, secs=1, dirty=False)
     assert githooks.pre_push([], _refs(sha), rid) == (0, [])
     receipts.write(rid, "lane", lane="suite", sha=sha, tree="t", exit=1, secs=3, dirty=False)
     code, msgs = githooks.pre_push([], _refs(sha), rid)
