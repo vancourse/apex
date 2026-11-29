@@ -4,7 +4,7 @@ All notable changes to rails (formerly apex) are documented here. Format follows
 
 ---
 
-## [1.6.1] — 2026-10-20
+## [1.10.1] — 2026-11-29
 
 ### Fixed
 - **An operator's reply behind a harness reminder acks the intent.** Claude Code puts a
@@ -47,7 +47,7 @@ All notable changes to rails (formerly apex) are documented here. Format follows
   - **The ceremony log counts differently.** It now counts replies behind a leading reminder,
     which it dropped before, at the length of the operator's words, and no longer counts a
     spawned session's brief that carries the header. So `ceremony_30d.messages` and
-    `ceremony_share` shift at 1.6.1 (not measured).
+    `ceremony_share` shift at 1.10.1 (not measured).
   - **Known limits:**
     - A reply behind a reminder that cannot be taken off cleanly is not read. A correction or a
       `hold` in it does not count, the shown intent stays shown, and the next reply acks it
@@ -69,7 +69,7 @@ All notable changes to rails (formerly apex) are documented here. Format follows
     - A peer session's message ("Another Claude session sent a message: …") has no machine
       prefix, on 1.6.0 or now. In the transcripts it is a meta entry that did not reach the hook:
       in one jarvis session a shown intent stayed unacked through three of them.
-  - `rails --version`, the session-start line and posted statuses say 1.6.1 (`rails.VERSION`).
+  - `rails --version`, the session-start line and posted statuses say 1.10.1 (`rails.VERSION`).
 
 ## [1.10.0] — 2026-11-08
 
