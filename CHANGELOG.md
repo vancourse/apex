@@ -22,19 +22,22 @@ All notable changes to rails (formerly apex) are documented here. Format follows
     unless it starts with a machine prefix (below), which is new: on 1.6.0 everything behind a
     reminder was a machine message.
   - **Every other prompt is judged as on 1.6.0**, whole, except a spawned session's brief that
-    carries its header (below). A reply followed by a reminder is read with the reminder's words:
+    opens with one of its headers (below). A reply followed by a reminder is read with the reminder's words:
     it acks unless they read as a correction.
   - **Machine messages, never an ack:**
     - a prompt that is only reminders;
     - one whose text after the reminders starts with a machine prefix, as a prompt with nothing
       in front of it would on 1.6.0: `<` (a `<task-notification>`), `[`, `{`, `Caveat:` or
       `This session is being continued`;
-    - a spawned session's first prompt when it carries the header "Background (from the session
-      that started this one): …" (the parent agent's brief), which is new: it is a machine
-      message by that header, with or without a reminder in front. A brief without the header
-      is judged like any other prompt: whole when nothing is in front of it, as on 1.6.0, and on
-      the text after a leading reminder, which is new, so it can ack. In the local transcripts
-      the header opens 4 user lines, each behind a reminder.
+    - a spawned session's first prompt when it opens with one of its headers (the parent agent's
+      brief), which is new: "Background (from the session that started this one): …", or "Task
+      (from the session that started this one): …" with the Background header on its second
+      line. It is a machine message by that header, with or without a reminder in front. A brief
+      without either header is judged like any other prompt: whole when nothing is in front of
+      it, as on 1.6.0, and on the text after a leading reminder, which is new, so it can ack. In
+      the local transcripts to 2026-11-29, 193 user lines open with the Background header (8
+      bare, 185 behind a reminder) and 10 with the Task header (3 bare, 7 behind a reminder; the
+      first on 2026-11-05).
   - **A leading reminder that cannot be taken off cleanly** stays a machine message, as on 1.6.0:
     one that never closes (unless it quotes a closing tag: Known limits), or one that leaves a
     reminder tag after it. Agent text inside a reminder (a background agent's result, a side
@@ -46,7 +49,7 @@ All notable changes to rails (formerly apex) are documented here. Format follows
     words, if any, were not read.
   - **The ceremony log counts differently.** It now counts replies behind a leading reminder,
     which it dropped before, at the length of the operator's words, and no longer counts a
-    spawned session's brief that carries the header. So `ceremony_30d.messages` and
+    spawned session's brief that opens with either header. So `ceremony_30d.messages` and
     `ceremony_share` shift at 1.10.1 (not measured).
   - **Known limits:**
     - A reply behind a reminder that cannot be taken off cleanly is not read. A correction or a

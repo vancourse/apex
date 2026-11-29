@@ -32,9 +32,12 @@ CORRECTION = re.compile(
     re.IGNORECASE,
 )
 
-#: The last one is the header of a session's first prompt when another session started it: the
-#: parent agent's brief, which a reminder hides until it is removed (`operator_text`). Seen as
-#: the first prompt of four jarvis worktree sessions (review of 1.10.1).
+#: The last two are the headers a session's first prompt opens with when another session started
+#: it: the parent agent's brief, which a reminder hides until it is removed (`operator_text`).
+#: Claude Code opens it with the Background header or, since 2026-11-05, with a Task header and
+#: the Background header on its second line. In the local transcripts to 2026-11-29, 193 user
+#: lines open with the Background header and 10 with the Task header, 7 of them behind a
+#: reminder; without the Task header those 7 read as the operator's (review of 1.10.1).
 MACHINE_PREFIXES = (
     "<",
     "[",
@@ -42,6 +45,7 @@ MACHINE_PREFIXES = (
     "Caveat:",
     "This session is being continued",
     "Background (from the session that started this one)",
+    "Task (from the session that started this one)",
 )
 
 #: Context Claude Code puts in front of an operator's words: re-read instruction files, a side
