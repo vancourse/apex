@@ -248,8 +248,13 @@ def added_lines(top: Path, base: str, head: str) -> Iterator[Line]:
             number += 1
 
 
+#: git's empty tree: what a branch with no history in common with the base is diffed against.
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
 def commit_messages(top: Path, base: str, head: str) -> Iterator[Line]:
-    log = _git(top, "log", "--format=%H%x00%B%x01", f"{base}..{head}") or ""
+    span = head if base == EMPTY_TREE else f"{base}..{head}"
+    log = _git(top, "log", "--format=%H%x00%B%x01", span) or ""
     for chunk in log.split("\x01"):
         if "\x00" not in chunk:
             continue
@@ -258,8 +263,12 @@ def commit_messages(top: Path, base: str, head: str) -> Iterator[Line]:
 
 
 def pushed_lines(
-    top: Path, ref_lines: Iterable[str], default_base: str
+    top: Path, ref_lines: Iterable[str], default_base: str | None
 ) -> Iterator[Line]:
+    """Every line a push brings: added lines and commit messages since the remote's sha, or
+    since the merge base with ``default_base`` for a new branch. With no merge base (an
+    orphan branch, or no base at all: a first push to an empty remote) the whole history of
+    the pushed commit is read: before 1.10 it was skipped in silence (review of 1.10.0)."""
     for ref_line in ref_lines:
         parts = ref_line.split()
         if len(parts) != 4 or parts[1] == _ZERO:
@@ -271,10 +280,14 @@ def pushed_lines(
         base = (
             remote_sha
             if known
-            else (_git(top, "merge-base", default_base, local_sha) or "").strip()
+            else (
+                (_git(top, "merge-base", default_base, local_sha) or "").strip()
+                if default_base
+                else ""
+            )
         )
         if not base:
-            continue
+            base = EMPTY_TREE
         yield from added_lines(top, base, local_sha)
         yield from commit_messages(top, base, local_sha)
 

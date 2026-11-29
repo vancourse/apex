@@ -4,6 +4,70 @@ All notable changes to rails (formerly apex) are documented here. Format follows
 
 ---
 
+## [1.10.0] — 2026-11-08
+
+### Changed
+- **A pull request waits on its pre-merge lanes only** (operator 2026-11-08). A lanes file
+  that marks any lane `quick` now names its pre-merge set. Where the diff selects those lanes,
+  they are all a PR must pass before it merges:
+  - `rails check --quick` runs them.
+  - `rails ship` takes their marker.
+  - The verifier (`actions/verify-lanes`) requires those lanes alone.
+
+  The suite and the browser walks run after merge, on the base tip (`rails trunk`), or by hand
+  with `rails check`. On jarvis on 2026-11-08, `rails ship` asked for the full marker on a PR
+  that edited `rails/lanes.toml` (`all_lanes_on`), which meant every lane, about 75 minutes.
+  The operator shipped it on the quick check by hand and asked for that to be the default.
+- **A push to an open PR takes the marker `rails ship` takes.** Before, the first fix pushed
+  after ship needed the full marker, which brought the same wait back. The review receipt for
+  an open PR is still required (`ship_review`): auto-merge merges whatever is pushed.
+- **The marker rule reads the lanes file the gate reads** (`check.gate_config`). That is the
+  base ref's committed copy (`settings.base`), or the commit's own copy for an adoption PR.
+  It is never the working tree, and a base that is not a remote-tracking ref needs the full
+  marker. A push is judged by the commit pushed.
+- **A lanes file with no pre-merge set gates as before.** The verifier requires every
+  selected lane, and `rails ship` and an open PR's push need the full marker. That holds for a
+  file with no quick lane, and for one whose quick lanes are all advisory: an advisory lane
+  gates nothing, so it cannot switch the gate off. A missing or unreadable file, or a base
+  ref that does not resolve, also needs the full marker.
+- **A PR does not wait on the suite, but it does not merge over a red one.** One rule holds
+  on both sides.
+  - `rails ship`, and a push to an open PR, run the gate's rule over this laptop's receipts
+    (`check.gate_problems`) and refuse what the gate would fail. That is a required lane with
+    no clean green receipt (a PR that drops `quick` from a base lane hears it here, not 90
+    seconds into CI), or a selected gating lane whose latest clean receipt is not green.
+    "Could not run here" (exit 125) counts, because `rails post` sends it as a failure.
+  - A dirty run is about no commit. It neither proves a lane nor hides the clean red before
+    it, in `gate_problems` and in `rails post` alike.
+  - The verifier fails a red status, for the head's tree, on any selected lane that is not
+    advisory, required or not.
+  - Whether a lane is advisory, and which lanes are selected, come from the copy the gate
+    reads. `rails post` withholds an advisory red only when that copy agrees, and sends
+    every red when that copy cannot be read, so a PR cannot hide its own red suite.
+  - A `settings.base` that already contains the PR's commit (its own pushed branch, `@{u}`)
+    is not its base either; this case fails closed too.
+- **`quick` must be `true` or `false`.** It decides the gate now, so `quick = "false"` is a
+  parse error and does not read as true.
+- **The pre-push leak check always runs.**
+  - A lanes file that does not parse is refused, and the leak check runs anyway, on the base
+    the pushed commit's copy names. Before, the hook crashed before the leak check, and
+    `main()` chained on with the push unchecked.
+  - A base that is not a remote-tracking ref (`HEAD` diffs a commit against itself), or does
+    not resolve, falls back to `origin/HEAD`, `origin/main` or `origin/master`.
+  - With no merge base at all (an orphan branch, or a first push to an empty remote), the
+    pushed commit's whole history is read. Before, `leak.pushed_lines` skipped such a branch
+    without a word.
+- **Kit:** the template's `walk` lane is now `quick`. A kit app has no trunk lane, so the walk
+  stays a pre-merge gate, as it was under the full marker. The cost is that an early push
+  runs the walk too. Every kit lane is quick, so a kit app's gate asks the same lanes under
+  an older verifier.
+- **A repo that pins `verify-lanes` must re-pin it to 1.10 when it marks lanes it does not
+  want before merge as not quick.** An older verifier still requires every selected lane, so
+  a PR shipped on the quick marker goes red there (it fails closed). jarvis re-pins in its
+  own PR.
+
+---
+
 ## [1.9.0] — 2026-10-25
 
 ### Changed

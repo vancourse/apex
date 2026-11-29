@@ -52,7 +52,121 @@ def test_push_without_marker_refused(repo, commit, monkeypatch):
     assert githooks.pre_push([], _refs(sha), rid) == (0, [])
 
 
+def test_open_pr_takes_the_quick_marker_when_the_lanes_name_a_premerge_set(repo, commit, monkeypatch):
+    """A fix pushed to an open PR takes the marker `rails ship` took (1.10.0); the review stays.
+
+    Before 1.10 the first commit after ship needed the full marker: on jarvis that was every
+    lane, about 75 minutes, for a PR whose diff touched the lanes file.
+    """
+    _no_shadow(monkeypatch)
+    monkeypatch.setattr(githooks, "open_pr", lambda repo, branch: True)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    (repo / "lanes.toml").write_text(
+        '[settings]\nbase = "origin/main"\n'
+        '[[lane]]\nname = "checks"\nalways = true\nquick = true\ncommand = ["true"]\n'
+        '[[lane]]\nname = "suite"\nalways = true\ncommand = ["true"]\ntrunk_command = ["true"]\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    sha = commit(repo, "a.py", "x = 1\n")
+    code, msgs = githooks.pre_push([], _refs(sha), rid)
+    assert code == 1 and any("no quick check marker" in m for m in msgs), msgs
+    receipts.write_marker(rid, sha, "t", ["checks"], quick=True)
+    code, msgs = githooks.pre_push([], _refs(sha), rid)
+    assert not any("check marker" in m for m in msgs), msgs
+    # the open PR's review is still asked: auto-merge merges whatever is pushed
+    assert code == 1 and any("open PR" in m and "rails review record" in m for m in msgs), msgs
+
+
+def test_an_uncommitted_quick_flag_does_not_relax_an_open_prs_push(repo, commit, monkeypatch):
+    """The marker kind comes from the pushed commit's lanes file, not the working tree."""
+    _no_shadow(monkeypatch)
+    monkeypatch.setattr(githooks, "open_pr", lambda repo, branch: True)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    no_quick = '[settings]\nbase = "origin/main"\n[[lane]]\nname = "suite"\nalways = true\ncommand = ["true"]\n'
+    commit(repo, "lanes.toml", no_quick)
+    sha = commit(repo, "a.py", "x = 1\n")
+    (repo / "lanes.toml").write_text(no_quick.replace("always = true\n", "always = true\nquick = true\n"), encoding="utf-8")
+    receipts.write_marker(rid, sha, "t", [], quick=True)
+    code, msgs = githooks.pre_push([], _refs(sha), rid)
+    assert code == 1 and any("no full check marker" in m for m in msgs), msgs
+
+
+def test_a_lanes_file_that_does_not_parse_refuses_the_push_and_the_leak_check_still_runs(
+    repo, commit, monkeypatch
+):
+    """Before 1.10 the leak section crashed on it, and main() chained on with the push unchecked."""
+    _no_shadow(monkeypatch)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    sha = commit(repo, "a.txt", "spent 1,234.56 here\n")
+    receipts.write_marker(rid, sha, "t", ["checks"], quick=True)
+    (repo / "lanes.toml").write_text("[[lane]\nname = ", encoding="utf-8")
+    code, msgs = githooks.pre_push([], _refs(sha), rid)
+    assert code == 1 and any("does not parse" in m for m in msgs), msgs
+    assert any("FOUND" in m for m in msgs) and not any("1234.56" in m or "1,234.56" in m for m in msgs), msgs
+
+
+def _found(code, msgs):
+    return code == 1 and any("FOUND" in m for m in msgs) and not any("1234.56" in m or "1,234.56" in m for m in msgs)
+
+
+def test_with_no_base_at_all_the_leak_check_reads_the_whole_history(repo, git, commit, monkeypatch):
+    """leak.pushed_lines skipped a new branch whose base did not resolve: a silent pass."""
+    _no_shadow(monkeypatch)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    commit(repo, "a.txt", "spent 1,234.56 here\n")
+    sha = commit(repo, "lanes.toml", '[settings]\nbase = "origin/nowhere"\n')
+    receipts.write_marker(rid, sha, "t", [], quick=True)
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")  # as a first push to an empty remote
+    assert _found(*githooks.pre_push([], _refs(sha), rid))
+
+
+def test_an_orphan_branch_and_a_head_base_are_leak_checked(repo, git, commit, monkeypatch):
+    """No merge base: the whole history. `base = "HEAD"`: not a remote ref, so origin's is used."""
+    _no_shadow(monkeypatch)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    sha = commit(repo, "a.txt", "spent 1,234.56 here\n")
+    receipts.write_marker(rid, sha, "t", [], quick=True)
+    (repo / "lanes.toml").write_text('[settings]\nbase = "HEAD"\n', encoding="utf-8")  # uncommitted
+    assert _found(*githooks.pre_push([], _refs(sha), rid))
+    (repo / "lanes.toml").unlink()
+    git(repo, "checkout", "-q", "--orphan", "other")
+    git(repo, "rm", "-rfq", ".")
+    orphan = commit(repo, "b.txt", "spent 1,234.56 again\n")
+    receipts.write_marker(rid, orphan, "t", [], quick=True)
+    assert _found(*githooks.pre_push([], [f"refs/heads/other {orphan} refs/heads/other {ZERO}"], rid))
+
+
+def test_a_push_to_an_open_pr_with_a_red_lane_is_refused(repo, commit, monkeypatch):
+    """Auto-merge merges whatever the branch holds; a red suite on it is refused, as at ship."""
+    _no_shadow(monkeypatch)
+    monkeypatch.setattr(githooks, "open_pr", lambda repo, branch: True)
+    monkeypatch.setattr(githooks, "review_refusal", lambda repo, sha, refusal: None)
+    rid = store.find_repo(repo)
+    _snapshot(rid, ["1234.56"])
+    commit(
+        repo,
+        "lanes.toml",
+        '[settings]\nbase = "origin/main"\n'
+        '[[lane]]\nname = "checks"\nalways = true\nquick = true\ncommand = ["true"]\n'
+        '[[lane]]\nname = "suite"\nalways = true\ncommand = ["true"]\n',
+    )
+    sha = commit(repo, "a.py", "x = 1\n")
+    receipts.write_marker(rid, sha, "t", ["checks"], quick=True)
+    receipts.write(rid, "lane", lane="checks", sha=sha, tree="t", exit=0, secs=1, dirty=False)
+    assert githooks.pre_push([], _refs(sha), rid) == (0, [])
+    receipts.write(rid, "lane", lane="suite", sha=sha, tree="t", exit=1, secs=3, dirty=False)
+    code, msgs = githooks.pre_push([], _refs(sha), rid)
+    assert code == 1 and any("suite: failed" in m and "open PR" in m for m in msgs), msgs
+
+
 def test_open_pr_needs_the_full_marker(repo, commit, monkeypatch):
+    """No lanes file, so no pre-merge set: an open PR's push asks the full marker, as before 1.10."""
     _no_shadow(monkeypatch)
     monkeypatch.setattr(githooks, "open_pr", lambda repo, branch: True)
     rid = store.find_repo(repo)

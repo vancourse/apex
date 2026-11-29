@@ -3,7 +3,9 @@
     rails ship [--title T] [--body-file F] [--base B] [--closes 123 --closes 456]
                [--detected-by ci|lane|hook|walk|boot|review|audit|operator|agent]
 
-1. HEAD must carry the FULL check marker (`rails check`) and the tree must be clean.
+1. HEAD must carry the check marker a PR needs and the tree must be clean: the quick
+   marker (`rails check --quick`) when the lanes file names pre-merge lanes (1.10.0), the
+   full one (`rails check`) when it names none. The rest run after merge (`rails trunk`).
 2. Refuses while work.json has `unverified` items and the PR would close issues.
 3. Title and body: from the flags, else from ``.rails/intent.md`` (first heading =
    title, the rest = body). Every `Closes #N` gets its own line — `Closes #A, #B`
@@ -273,9 +275,28 @@ def ship(
         print("rails ship: commit first; a PR ships commits", file=out)
         return 2
     sha = head(top)
-    if not receipts.has_marker(repo, sha, full=True):
+    from rails.check import pr_needs_full
+
+    # The pre-merge lanes are what a PR waits on (1.10.0, operator 2026-11-08): the suite
+    # and the walks run after merge, on the trunk started below.
+    full = pr_needs_full(top)
+    if not receipts.has_marker(repo, sha, full=full):
+        need = "rails check" if full else "rails check --quick"
         print(
-            f"rails ship: no full check marker for {sha[:12]}. Run `rails check` on this commit first.",
+            f"rails ship: no {'full' if full else 'quick'} check marker for {sha[:12]}. "
+            f"Run `{need}` on this commit first.",
+            file=out,
+        )
+        return 1
+    from rails.check import gate_problems
+
+    problems = gate_problems(repo, top, sha)
+    if problems:
+        # A PR does not wait on the suite, but it does not merge over one that ran red here,
+        # nor without a lane the gate requires: ship arms nothing the gate will fail.
+        print(
+            f"rails ship: the gate would fail {sha[:12]}: {'; '.join(problems)}. Fix it, or run "
+            "the lane green on this commit (`rails check --lane <lane>`).",
             file=out,
         )
         return 1

@@ -11,7 +11,8 @@ pre-push refuses, in order:
   * a ref carrying history the repo rewrote away (``rails history retire``);
   * no acked intent, for an agent's push (``prepush_intent``);
   * no check marker for the pushed commit: ``--quick`` while the branch has no
-    open PR, the full marker once one exists (a gh error reads as open);
+    open PR; once one exists (a gh error reads as open), the marker ``rails ship``
+    takes - the quick one when the lanes file names pre-merge lanes (1.10.0), else full;
   * a code tree pushed to an open PR - which may be armed - with no review receipt
     covering it, or one with open must-fix items (``ship_review``);
   * the leak check: a value matched (3) or no fresh snapshot (4). Fails closed.
@@ -163,9 +164,15 @@ def pre_push(
             pushes.append((parts[2].removeprefix("refs/heads/"), parts[1]))
     if pushes and not is_operator:
         intent_refusal(repo, refusal)
-    if not is_operator:
+    if not is_operator and pushes:
+        from rails.check import pr_needs_full
+
+        # A push to an open PR takes the marker `rails ship` takes (1.10.0): with a pre-merge
+        # set named in the lanes file the gate reads, the quick one, so a fix pushed after
+        # ship waits on no suite either. Decided from the pushed commit, never the working tree.
         for branch, sha in pushes:
-            full = open_pr(repo, branch)
+            is_open = open_pr(repo, branch)
+            full = is_open and pr_needs_full(repo.top, sha)
             if not receipts.has_marker(repo, sha, full=full):
                 need = "rails check" if full else "rails check --quick"
                 refusal(
@@ -173,22 +180,79 @@ def pre_push(
                     f"rails: refused - no {'full' if full else 'quick'} check marker for {sha[:12]} ({branch}).\n"
                     f"  run `{need}` on this commit, then push again (it never blocks a commit).",
                 )
-            if full:
+            if is_open:
                 review_refusal(repo, sha, refusal)
+                red_refusal(repo, sha, branch, refusal)
     if sending:
-        from rails.check import find_lanes_file
-        from rails import lanes as lanes_mod
-
-        lanes_file = find_lanes_file(repo.top)
-        base = lanes_mod.load(lanes_file).base if lanes_file else "origin/main"
+        # None (no origin ref at all: a first push to an empty remote) reads the whole history
         result = leak.check_lines(
             repo,
-            leak.pushed_lines(repo.top, ref_lines, base),
+            leak.pushed_lines(repo.top, ref_lines, leak_base(repo, pushes, refusal)),
             leak.allowlist_for(repo.top),
         )
         if result.code != leak.EXIT_CLEAN:
             refusal("prepush_leak", "rails: refused - " + result.report())
     return (1 if refuse else 0), messages
+
+
+def leak_base(repo: store.RepoId, pushes: list[tuple[str, str]], refusal) -> str | None:
+    """The remote-tracking ref the leak check diffs a new branch against; None when none.
+
+    ``settings.base`` from the working tree's lanes file; when that does not parse, the push
+    is refused for it and the leak check still runs, on the base the pushed commit's own copy
+    names (before 1.10 the hook crashed here and main() chained on unchecked). A base that is
+    not a remote-tracking ref (``HEAD`` diffs a commit against itself) or does not resolve
+    falls back to the origin's default refs. With none, ``leak.pushed_lines`` reads the
+    pushed commit's whole history, as it does for a branch with no merge base. Review of 1.10.0.
+    """
+    from rails.check import find_lanes_file, lanes_at
+    from rails import lanes as lanes_mod
+    from rails.gitutil import git
+
+    base = None
+    lanes_file = find_lanes_file(repo.top)
+    try:
+        base = lanes_mod.load(lanes_file).base if lanes_file else None
+    except Exception as exc:  # noqa: BLE001 - refused below; the leak check still runs
+        refusal(
+            "prepush_leak",
+            f"rails: refused - {lanes_file.name if lanes_file else 'the lanes file'} does not parse "
+            f"({type(exc).__name__}: {str(exc)[:160]}). Fix it, then push.",
+        )
+        for _branch, sha in pushes:
+            try:
+                pushed = lanes_at(repo.top, sha)
+            except Exception:  # noqa: BLE001 - try the next pushed commit
+                continue
+            if pushed is not None:
+                base = pushed.base
+                break
+    for ref in (base, "origin/HEAD", "origin/main", "origin/master"):
+        if (
+            ref
+            and git(repo.top, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+            and git(repo.top, "rev-parse", "--symbolic-full-name", ref, check=False).startswith("refs/remotes/")
+        ):
+            return ref
+    return None
+
+
+def red_refusal(repo: store.RepoId, sha: str, branch: str, refusal) -> None:
+    """A commit pushed to an open PR - which may be armed - is one the gate can pass, as at ship."""
+    from rails.check import gate_problems
+
+    try:
+        problems = gate_problems(repo, repo.top, sha)
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        refusal("prepush_marker", f"rails: refused - the lane receipts could not be read ({type(exc).__name__})")
+        return
+    if problems:
+        refusal(
+            "prepush_marker",
+            f"rails: refused - the gate would fail {sha[:12]} ({branch}), which goes to an open PR that "
+            f"may be armed: {'; '.join(problems)}. Fix it, or run the lane green on this commit "
+            "(`rails check --lane <lane>`), then push.",
+        )
 
 
 def review_refusal(repo: store.RepoId, sha: str, refusal) -> None:

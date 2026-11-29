@@ -1,5 +1,9 @@
 """The PR gate: does the head SHA carry a green `rails/<lane>` status for every lane its diff needs?
 
+**Which lanes.** The pre-merge lanes the diff selects: those marked ``quick``, when the file
+marks any (1.10.0); the suite and the walks then run after merge, on the trunk. A file with
+no quick lane requires every lane the diff selects.
+
 Runs inside GitHub Actions (``actions/verify-lanes``), stdlib only, no checkout
 needed: the PR's changed files, the lanes file and the statuses all come from
 the REST API. Billed time is the job's spin-up plus a few API calls.
@@ -91,14 +95,41 @@ class Api:
 
 
 def required(config: lanes_mod.LaneConfig, changed: list[str] | None, today=None) -> list[lanes_mod.Lane]:
-    """The lanes this diff must prove: selected, and not advisory today."""
+    """The lanes this diff must prove before it merges: selected, pre-merge, not advisory today.
+
+    Pre-merge is the lanes marked ``quick`` when the file marks any (1.10.0): a pull request
+    never waits on the suite or a browser walk, which run on the base tip after merge
+    (``rails trunk``). A file with no quick lane requires every selected lane, as before.
+    """
     lanes = list(config.lanes) if changed is None else lanes_mod.select(config, changed).selected
+    if config.premerge(today):
+        lanes = [lane for lane in lanes if lane.quick]
     return [lane for lane in lanes if not lane.advisory(today)]
 
 
-def evaluate(config, needed, statuses, tree_sha) -> tuple[list[str], list[str]]:
-    """(problems, satisfied) for the required lanes against the statuses seen."""
+def evaluate(config, needed, statuses, tree_sha, selected=()) -> tuple[list[str], list[str]]:
+    """(problems, satisfied) for the required lanes against the statuses seen.
+
+    ``selected``: the lanes the diff selects. One that is not required but carries a red
+    status for this tree is a problem too: a PR does not wait on the suite, but it does not
+    merge over one the laptop ran and saw fail (review of 1.10.0). `rails post` withholds an
+    advisory lane's red, so only a lane that gates somewhere is reported.
+    """
     problems, ok = [], []
+    required_names = {lane.name for lane in needed}
+    for lane in selected:
+        if lane.name in required_names or lane.advisory():
+            continue
+        st = statuses.get(config.context(lane))
+        if (
+            st is not None
+            and st["state"] in ("failure", "error")
+            and f"tree={tree_sha[:12]}" in (st.get("description") or "")
+        ):
+            problems.append(
+                f"{config.context(lane)}: {st['state']} on this tree - not required before merge, "
+                "but a PR does not merge over a red lane"
+            )
     for lane in needed:
         ctx = config.context(lane)
         st = statuses.get(ctx)
@@ -151,6 +182,7 @@ def main() -> int:
     config = lanes_mod.loads(text)
     changed = api.changed_files(number)
     needed = required(config, changed)
+    selected = list(config.lanes) if changed is None else lanes_mod.select(config, changed).selected
     tree_sha = api.tree_of(head_sha)
     print(
         f"verify-lanes: PR #{number} head {head_sha[:12]} tree {tree_sha[:12]}; lanes from {source}"
@@ -162,7 +194,7 @@ def main() -> int:
     deadline = time.monotonic() + wait
     while True:
         statuses = api.statuses(head_sha)
-        problems, ok = evaluate(config, needed, statuses, tree_sha)
+        problems, ok = evaluate(config, needed, statuses, tree_sha, selected)
         hard = [p for p in problems if not p.endswith(": missing")]
         if not problems or hard or time.monotonic() > deadline:
             break
@@ -183,7 +215,11 @@ def main() -> int:
         print()
         print("The laptop has not proven this commit. On the branch, run:")
         print(
-            "    rails check --post        (or: python <rails>/bin/rails check --post)"
+            "    rails check --quick --post   (the pre-merge lanes; `rails check --post` when the lanes file marks none quick)"
+        )
+        print(
+            "A red lane the gate does not require: re-run it green on this commit"
+            " (`rails check --lane <lane> --post`), or fix it."
         )
         print(
             "A status for another tree means the commit changed after the check: re-run it."

@@ -676,17 +676,48 @@ def test_ship_body_puts_each_close_on_its_own_line(repo):
     assert "Closes #12\n\nCloses #34" in body
 
 
-def _ship_fixture(repo, git, commit, monkeypatch):
-    """A repo with a bare origin, a sealed full marker, and gh faked at the module seam."""
+#: A lanes file that names its pre-merge set (1.10.0): `checks` is quick, the suite runs
+#: after merge on the trunk, and the walk is neither.
+PREMERGE_LANES = """
+[settings]
+base = "origin/main"
+[[lane]]
+name = "checks"
+always = true
+quick = true
+command = ["true"]
+[[lane]]
+name = "suite"
+paths = ["**"]
+command = ["true"]
+trunk_command = ["true"]
+[[lane]]
+name = "walk"
+paths = ["**"]
+command = ["true"]
+"""
+
+
+def _ship_fixture(repo, git, commit, monkeypatch, *, lanes_toml=None, quick=False):
+    """A repo with a bare origin, a sealed marker (full, or quick), and gh faked at the module seam.
+
+    ``lanes_toml`` is committed as ``lanes.toml`` with the change, so the shipped diff selects
+    every lane in it.
+    """
     import subprocess as sp
 
     remote = repo.parent / "origin.git"
     sp.run(["git", "init", "-q", "--bare", str(remote)], check=True)
     git(repo, "remote", "add", "origin", "https://github.com/acme/app.git")
     git(repo, "config", f"url.{remote.as_posix()}.insteadOf", "https://github.com/acme/app.git")
+    if lanes_toml is not None:
+        (repo / "lanes.toml").write_text(lanes_toml, encoding="utf-8", newline="\n")
     sha = commit(repo, "a.txt", "x\n")
     rid = store.find_repo(repo)
-    receipts.write_marker(rid, sha, git(repo, "rev-parse", "HEAD^{tree}"), ["checks"], quick=False)
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    receipts.write_marker(rid, sha, tree, ["checks"], quick=quick)
+    # what `rails check` leaves beside its marker: the gate would ask for a green `checks`
+    receipts.write(rid, "lane", lane="checks", sha=sha, tree=tree, exit=0, secs=1, dirty=False)
     calls = {"api": [], "gh": [], "merge": []}
 
     def fake_gh(top, *args, check=True, timeout=60):
@@ -815,12 +846,69 @@ def test_claims_hold_an_issue_in_one_worktree_and_follow_a_branch_switch(repo, g
 
 
 def test_ship_refuses_without_the_full_marker(repo, commit):
+    """No lanes file: nothing names a pre-merge set, so ship asks for the full marker."""
     import io
 
     commit(repo, "a.txt", "x\n")
     out = io.StringIO()
     assert ship.ship(repo, title="t", body="b", base=None, closes=[], out=out) == 1
     assert "no full check marker" in out.getvalue()
+
+
+def test_ship_takes_the_quick_marker_when_the_lanes_name_a_premerge_set(repo, git, commit, monkeypatch):
+    """The diff selects the suite and the walk; the quick marker alone ships and arms it (1.10.0).
+
+    The operator, 2026-11-08: a PR never waits on the suite or a walk; they run after merge.
+    """
+    import io
+
+    rid, sha, calls = _ship_fixture(repo, git, commit, monkeypatch, lanes_toml=PREMERGE_LANES, quick=True)
+    assert receipts.has_marker(rid, sha, full=False) and not receipts.has_marker(rid, sha, full=True)
+    out = io.StringIO()
+    assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=out) == 0, out.getvalue()
+    assert [c for c in calls["api"] if c[0] == "repos/acme/app/pulls"]
+    assert calls["merge"] == [["gh", "pr", "merge", "7", "--auto", "--squash"]]
+    assert store.read_json(rid.leaf_dir / "pr.json")["armed"] is True
+
+
+def test_ship_refuses_a_commit_whose_suite_ran_red(repo, git, commit, monkeypatch):
+    """The quick marker says nothing about the suite; a red suite receipt on HEAD holds ship."""
+    import io
+
+    rid, sha, calls = _ship_fixture(repo, git, commit, monkeypatch, lanes_toml=PREMERGE_LANES, quick=True)
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=1, secs=9, dirty=False)
+    out = io.StringIO()
+    assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=out) == 1
+    assert "the gate would fail" in out.getvalue() and "suite: failed" in out.getvalue()
+    assert calls["merge"] == [] and not [c for c in calls["api"] if c[0] == "repos/acme/app/pulls"]
+    # "could not run here" is posted as a failure and the gate fails on it, so it holds ship too
+    receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=125, secs=0, dirty=False)
+    assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=io.StringIO()) == 1
+    receipts.write(rid, "lane", lane="suite", sha=sha, tree=tree, exit=0, secs=9, dirty=False)
+    assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=io.StringIO()) == 0  # re-run green
+
+
+def test_ship_with_a_premerge_set_and_no_marker_names_the_quick_check(repo, commit):
+    import io
+
+    (repo / "lanes.toml").write_text(PREMERGE_LANES, encoding="utf-8", newline="\n")
+    sha = commit(repo, "a.txt", "x\n")
+    out = io.StringIO()
+    assert ship.ship(repo, title="t", body="b", base=None, closes=[], out=out) == 1
+    assert f"no quick check marker for {sha[:12]}" in out.getvalue()
+    assert "`rails check --quick`" in out.getvalue()
+
+
+def test_ship_with_no_quick_lane_still_needs_the_full_marker(repo, git, commit, monkeypatch):
+    """A lanes file that marks no lane quick gates as before 1.10: the quick marker is not enough."""
+    import io
+
+    no_quick = PREMERGE_LANES.replace("quick = true\n", "")
+    _ship_fixture(repo, git, commit, monkeypatch, lanes_toml=no_quick, quick=True)
+    out = io.StringIO()
+    assert ship.ship(repo, title="t", body="b", base="main", closes=[], out=out) == 1
+    assert "no full check marker" in out.getvalue() and "`rails check`" in out.getvalue()
 
 
 def test_ship_leak_check_follows_the_leak_gates_shadow(repo, git, commit, monkeypatch):
